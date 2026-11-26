@@ -599,30 +599,47 @@ def _resolver_spec(nombre: str) -> Tuple[str, Dict[str, Any]]:
         return nombre, CATALOGO[nombre]
 
     n_norm = normalize_text(nombre)
+    m_cuadro = re.search(r"\bcuadro\s+(\d+)\b", n_norm)
+    grupo_exigido = int(m_cuadro.group(1)) if m_cuadro else None
+    if "enfoque del ingreso" in n_norm:
+        grupo_exigido = 92
+
     # 3. Nombre o alias exacto (normalizado)
     for k, v in CATALOGO.items():
+        if grupo_exigido and v.get("grupo") != grupo_exigido:
+            continue
         if n_norm == normalize_text(k) or n_norm in [normalize_text(a) for a in v.get("aliases", [])]:
             return k, v
-    # 4. Inclusión en CATALOGO, ignorando alias de 3 letras o menos (evita falsos positivos)
+
+    # 4. Coincidencia exacta de nombre o ruta en el índice completo de los 81 cuadros de BCE Data
+    try:
+        idx = indice_series()
+        for e in idx:
+            if grupo_exigido and e.get("id_grupo") != grupo_exigido:
+                continue
+            if n_norm == normalize_text(e.get("nombre", "")) or n_norm == normalize_text(e.get("ruta", "")):
+                return _resolver_spec(e["clave"])
+    except Exception:
+        idx = []
+
+    # 5. Inclusión en CATALOGO, ignorando alias de 3 letras o menos (evita falsos positivos)
     for k, v in CATALOGO.items():
+        if grupo_exigido and v.get("grupo") != grupo_exigido:
+            continue
         alias_largos = [normalize_text(a) for a in v.get("aliases", []) if len(a) > 3]
         k_norm = normalize_text(k)
         if any(a in n_norm for a in alias_largos) or (len(n_norm) > 3 and (n_norm in k_norm or k_norm in n_norm)):
             return k, v
 
-    # 5. Resolución dinámica sobre el índice completo de los 81 cuadros de BCE Data (+4,000 series con datos)
-    try:
-        idx = indice_series()
-        # Coincidencia exacta de nombre o ruta en el índice global
-        for e in idx:
-            if n_norm == normalize_text(e.get("nombre", "")) or n_norm == normalize_text(e.get("ruta", "")):
-                return _resolver_spec(e["clave"])
-        # Búsqueda ponderada en el índice global
-        hallazgos = buscar_en_indice(nombre, idx, limit=3)
+    # 6. Resolución dinámica ponderada sobre el índice completo de los 81 cuadros de BCE Data
+    if idx:
+        candidatos_idx = [e for e in idx if not grupo_exigido or e.get("id_grupo") == grupo_exigido]
+        q_clean = re.sub(r"\bcuadro\s+\d+\b", "", nombre, flags=re.IGNORECASE).strip() or nombre
+        hallazgos = buscar_en_indice(q_clean, candidatos_idx, limit=3)
         if hallazgos:
             return _resolver_spec(hallazgos[0]["clave"])
-    except Exception:
-        pass
+        if candidatos_idx and grupo_exigido:
+            return _resolver_spec(candidatos_idx[0]["clave"])
 
     raise ValueError(f"Indicador '{nombre}' no reconocido en catálogo ni en el índice de BCE Data.")
 

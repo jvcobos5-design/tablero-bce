@@ -8,11 +8,12 @@ Réplica fiel de la arquitectura de la autora:
 - Si no hay API key de Gemini o fallan todos los modelos, activa un fallback determinista inmediato.
 """
 
+import json
 import os
 import re
 import time
 from datetime import date
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -29,6 +30,13 @@ from datos import (
     info_serie,
     normalize_text,
     transformar,
+)
+from operaciones_macro import (
+    CATALOGO_OPERACIONES_31,
+    despachar_dos_series,
+    despachar_multiserie,
+    despachar_serie_unica,
+    despachar_tramos_temporales,
 )
 
 MAX_FILAS = 400
@@ -587,11 +595,80 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
             }
         return {"metadatos_series": metadatos, "valores_por_periodo": tabla}
 
+    if nombre_tool == "operar_serie_unica":
+        id_s = a.get("id_serie", "")
+        op_s = a.get("operacion", "resumen_estadistico_completo")
+        if normalize_text(op_s).replace(" ", "_") in ("buscar_series", "buscar_indicador", "listar_series"):
+            res_busq = ejecutar("buscar_indicador", {"consulta": id_s}, ctx)
+            n_max = max(1, min(int(a.get("n") or 20), 35))
+            lista_b = res_busq[:n_max] if isinstance(res_busq, list) else []
+            if not lista_b:
+                return {
+                    "status": "sin_datos",
+                    "operacion": "buscar_series",
+                    "series_consultadas": {"nombre": str(id_s)},
+                    "valores_usados": {},
+                    "resultado": None,
+                    "mensaje_error": f"No existen series en BCEData para '{id_s}'."
+                }
+            vals_b = {
+                f"{it.get('nombre')} [{it.get('indicador')}]": {str(it.get("ultimo_periodo", "")): it.get("ultimo_valor")}
+                for it in lista_b
+            }
+            return {
+                "status": "ok",
+                "operacion": "buscar_series",
+                "series_consultadas": lista_b,
+                "valores_usados": vals_b,
+                "resultado": {"total_encontradas": len(lista_b), "series": lista_b},
+                "mensaje_error": None
+            }
+        return despachar_serie_unica(
+            id_serie=id_s,
+            operacion=op_s,
+            p_inicio=a.get("p_inicio"),
+            p_fin=a.get("p_fin"),
+            desde=a.get("desde"),
+            hasta=a.get("hasta"),
+            ventana=int(a.get("ventana") or 12),
+            metodo=a.get("metodo"),
+            n=int(a.get("n") or 5),
+            orden=a.get("orden") or "desc",
+        )
+
+    if nombre_tool == "operar_dos_series":
+        return despachar_dos_series(
+            id_serie_a=a.get("id_serie_a", ""),
+            id_serie_b=a.get("id_serie_b", ""),
+            operacion=a.get("operacion", "saldo_o_brecha"),
+            p_inicio=a.get("p_inicio"),
+            p_fin=a.get("p_fin"),
+            desde=a.get("desde"),
+            hasta=a.get("hasta"),
+            periodo_base=a.get("periodo_base"),
+            rezago=int(a.get("rezago") or 0),
+        )
+
+    if nombre_tool == "operar_multiserie":
+        return despachar_multiserie(
+            ids_series=a.get("ids_series") or [],
+            operacion=a.get("operacion", "indice_base_100"),
+            periodo_base=a.get("periodo_base"),
+            periodo=a.get("periodo"),
+        )
+
+    if nombre_tool == "comparar_tramos_temporales":
+        return despachar_tramos_temporales(
+            id_serie=a.get("id_serie", ""),
+            rangos_json=a.get("rangos_json", ""),
+            metodos=a.get("metodos"),
+        )
+
     return {"error": f"Herramienta desconocida: {nombre_tool}"}
 
 
 # ----------------------------------------------------------------------------
-# Herramientas que Gemini puede llamar (con firmas y docstrings claros)
+# 4 Herramientas Agrupadas para Gemini (optimizadas en tokens de entrada)
 # ----------------------------------------------------------------------------
 def _correr(nombre: str, **args) -> dict:
     args = {k: v for k, v in args.items() if v not in ("", None)}
@@ -604,6 +681,103 @@ def _correr(nombre: str, **args) -> dict:
         salida = {"error": str(e)}
     registro["retorno"] = salida
     return salida
+
+
+def operar_serie_unica(
+    id_serie: str,
+    operacion: str = "resumen_estadistico_completo",
+    p_inicio: str = "",
+    p_fin: str = "",
+    desde: str = "",
+    hasta: str = "",
+    ventana: int = 12,
+    metodo: str = "",
+    n: int = 5,
+    orden: str = "desc",
+) -> dict:
+    """Analiza 1 serie de BCEData (o busca familias con operacion='buscar_series').
+    operacion: 'diferencia_entre_periodos', 'diferencia_periodo_anterior', 'diferencia_interanual',
+    'variacion_porcentual_entre_periodos', 'variacion_periodo_anterior', 'variacion_interanual',
+    'variacion_acumulada_anio', 'variacion_anualizada', 'tasa_crecimiento_compuesto_anual',
+    'aceleracion_desaceleracion', 'acumulado_anio_corrido', 'suma_movil', 'promedio_movil',
+    'agregar_frecuencia' (metodo: 'suma','promedio','ultimo','primero'),
+    'resumen_estadistico_completo', 'ranking_periodos', 'rachas_y_distancia_extremos',
+    'volatilidad_movil', 'detectar_atipicos', 'perfil_estacional_por_mes', 'buscar_series'.
+    p_inicio, p_fin, desde, hasta: 'YYYY', 'YYYY-MM' o 'YYYY-MM-DD'."""
+    return _correr(
+        "operar_serie_unica",
+        id_serie=id_serie,
+        operacion=operacion,
+        p_inicio=p_inicio,
+        p_fin=p_fin,
+        desde=desde,
+        hasta=hasta,
+        ventana=ventana,
+        metodo=metodo,
+        n=n,
+        orden=orden,
+    )
+
+
+def operar_dos_series(
+    id_serie_a: str,
+    id_serie_b: str,
+    operacion: str = "saldo_o_brecha",
+    p_inicio: str = "",
+    p_fin: str = "",
+    desde: str = "",
+    hasta: str = "",
+    periodo_base: str = "",
+    rezago: int = 0,
+) -> dict:
+    """Calcula operaciones entre 2 series (A y B) de BCEData.
+    operacion: 'saldo_o_brecha' (A-B), 'ratio_entre_series' (A/B), 'participacion_porcentual' (A/B*100),
+    'contribucion_al_crecimiento', 'deflactar_serie' (A nominal con índice B),
+    'deflactor_implicito' (A nominal / B real * 100), 'correlacion_entre_series', 'elasticidad_arco'."""
+    return _correr(
+        "operar_dos_series",
+        id_serie_a=id_serie_a,
+        id_serie_b=id_serie_b,
+        operacion=operacion,
+        p_inicio=p_inicio,
+        p_fin=p_fin,
+        desde=desde,
+        hasta=hasta,
+        periodo_base=periodo_base,
+        rezago=rezago,
+    )
+
+
+def operar_multiserie(
+    ids_series: list[str],
+    operacion: str = "indice_base_100",
+    periodo_base: str = "",
+    periodo: str = "",
+) -> dict:
+    """Opera sobre múltiples series de BCEData.
+    operacion: 'indice_base_100' (en periodo_base) o 'indice_concentracion_hhi' (en periodo)."""
+    return _correr(
+        "operar_multiserie",
+        ids_series=ids_series,
+        operacion=operacion,
+        periodo_base=periodo_base,
+        periodo=periodo,
+    )
+
+
+def comparar_tramos_temporales(
+    id_serie: str,
+    rangos_json: str,
+    metodos: Optional[list[str]] = None,
+) -> dict:
+    """Compara subperíodos (gobiernos, décadas, ciclos) de id_serie.
+    rangos_json: '[{\"nombre\":\"2007-2017\",\"desde\":\"2007\",\"hasta\":\"2017\"}]' o '2007-2017, 2018-2024'."""
+    return _correr(
+        "comparar_tramos_temporales",
+        id_serie=id_serie,
+        rangos_json=rangos_json,
+        metodos=metodos,
+    )
 
 
 def listar_indicadores() -> dict:
@@ -779,21 +953,17 @@ def sistema(nombres: list) -> str:
         "deportes, trivia, economía interna de otros países sin relación bilateral con Ecuador u otros temas ajenos a la economía ecuatoriana, "
         "rechaza la solicitud de inmediato respondiendo ÚNICAMENTE con esta frase exacta:\n"
         f"   \"{MENSAJE_FUERA_DE_DOMINIO}\"\n\n"
-        "2. CERO ALUCINACIONES, PROHIBICIÓN DE CÁLCULOS MANUALES Y MANEJO ESTRICTO DE DATOS VACÍOS:\n"
-        "   - TODOS los datos numéricos, series, fechas, tasas, porcentajes, montos y afirmaciones cuantitativas deben provenir "
-        "EXCLUSIVAMENTE y TEXTUALMENTE del retorno JSON de las herramientas en Python conectadas a la API de BCEData "
-        "(listar_indicadores, buscar_indicador, consultar_serie, estadisticas, ranking, comparar).\n"
-        "   - Prohibición de cálculos manuales: está ESTRICTAMENTE PROHIBIDO que calcules tasas de crecimiento, variaciones porcentuales, "
-        "promedios, sumas o diferencias manualmente. Toda cifra o variación porcentual citada debe salir textualmente del JSON devuelto por Python "
-        "(campos `valores_por_periodo`, `datos`, `variacion_porcentual_por_periodo`, `media`, etc.).\n"
-        "   - Manejo estricto de datos vacíos o períodos inexistentes: si una herramienta devuelve lista vacía (`datos: []`), `null`, error "
-        "o no contiene el período exacto solicitado (por ejemplo, el año 2008 en el Cuadro 92 - Enfoque del Ingreso, cuya cobertura en BCEData es únicamente 2018–2024), "
-        "está ESTRICTAMENTE PROHIBIDO estimar, completar, interpolar o deducir cifras mediante identidades contables o conocimiento previo. "
-        "En ese caso, debes responder explícitamente con la fórmula:\n"
-        "     \"No existen datos disponibles en BCEData para [nombre de la serie] en [período].\" (indicando el rango de períodos que sí existe en BCEData).\n"
+        "2. CERO ALUCINACIONES, DELEGACIÓN OBLIGATORIA A LAS 4 HERRAMIENTAS Y MANEJO ESTRICTO DE DATOS VACÍOS:\n"
+        "   - TODO cálculo numérico, consulta de valores, diferencias, variaciones, acumulados, rankings, correlaciones, deflactores, "
+        "HHI y comparaciones por subperíodos debe delegarse EXCLUSIVAMENTE a las 4 herramientas agrupadas: "
+        "`operar_serie_unica`, `operar_dos_series`, `operar_multiserie` y `comparar_tramos_temporales`.\n"
+        "   - Cita EXACTAMENTE los valores devueltos en `resultado` y `valores_usados`, junto con los metadatos de `series_consultadas` "
+        "(`nombre`, `cuadro`, `unidad`, `frecuencia`). Está ESTRICTAMENTE PROHIBIDO calcular tasas, variaciones, promedios o sumas manualmente.\n"
+        "   - Si la herramienta devuelve `status != \"ok\"` (`\"sin_datos\"`, `\"periodo_faltante\"` o `\"error_metodologico\"`), "
+        "debes reportar inmediatamente la causa indicada en `mensaje_error` (por ejemplo: "
+        "\"No existen datos disponibles en BCEData para [nombre de la serie] en [período].\") sin inventar, interpolar ni deducir cifras.\n"
         "   - Verificación ante correcciones del usuario: si el usuario cuestiona o corrige una cifra en el chat, NUNCA aceptes ni repitas el número "
-        "del usuario a ciegas. Debes volver a invocar la herramienta correspondiente (`consultar_serie`, `buscar_indicador`, `estadisticas`) "
-        "para verificar contra BCEData antes de confirmar o rectificar el dato.\n\n"
+        "a ciegas; vuelve a invocar la herramienta correspondiente para verificar contra BCEData antes de confirmar el dato.\n\n"
         "3. REGLAS METODOLÓGICAS DE CUENTAS NACIONALES (PIB VS. VAB Y FRECUENCIA ANUAL):\n"
         "   - Crecimiento y valor anual del PIB: cuando el usuario pregunte por el crecimiento o valor anual del PIB (sin pedir explícitamente trimestres), "
         "prioriza SIEMPRE las series de **Cuentas Nacionales Anuales** del **Cuadro 90 (4.3.1 Producto Interno Bruto: Enfoque del Gasto)** "
@@ -1792,12 +1962,10 @@ def preguntar(
             system_instruction=sistema(nombres),
             temperature=0,
             tools=[
-                listar_indicadores,
-                buscar_indicador,
-                consultar_serie,
-                estadisticas,
-                ranking,
-                comparar
+                operar_serie_unica,
+                operar_dos_series,
+                operar_multiserie,
+                comparar_tramos_temporales,
             ]
         )
 
@@ -1851,6 +2019,83 @@ def preguntar(
 class HerramientasBCE:
     def __init__(self, client: Optional[BCEDataClient] = None):
         self.client = client or BCEDataClient()
+
+    def operar_serie_unica(
+        self,
+        id_serie: str,
+        operacion: str = "resumen_estadistico_completo",
+        p_inicio: Optional[str] = None,
+        p_fin: Optional[str] = None,
+        desde: Optional[str] = None,
+        hasta: Optional[str] = None,
+        ventana: int = 12,
+        metodo: Optional[str] = None,
+        n: int = 5,
+        orden: str = "desc",
+    ) -> Dict[str, Any]:
+        """Despacha las operaciones de los bloques A, B, D y perfil_estacional_por_mes."""
+        return operar_serie_unica(
+            id_serie=id_serie,
+            operacion=operacion,
+            p_inicio=p_inicio or "",
+            p_fin=p_fin or "",
+            desde=desde or "",
+            hasta=hasta or "",
+            ventana=ventana,
+            metodo=metodo or "",
+            n=n,
+            orden=orden,
+        )
+
+    def operar_dos_series(
+        self,
+        id_serie_a: str,
+        id_serie_b: str,
+        operacion: str = "saldo_o_brecha",
+        p_inicio: Optional[str] = None,
+        p_fin: Optional[str] = None,
+        desde: Optional[str] = None,
+        hasta: Optional[str] = None,
+        periodo_base: Optional[str] = None,
+        rezago: int = 0,
+    ) -> Dict[str, Any]:
+        """Despacha las operaciones del bloque C (excepto HHI/base 100 multiserie)."""
+        return operar_dos_series(
+            id_serie_a=id_serie_a,
+            id_serie_b=id_serie_b,
+            operacion=operacion,
+            p_inicio=p_inicio or "",
+            p_fin=p_fin or "",
+            desde=desde or "",
+            hasta=hasta or "",
+            periodo_base=periodo_base or "",
+            rezago=rezago,
+        )
+
+    def operar_multiserie(
+        self,
+        ids_series: List[str],
+        operacion: str = "indice_base_100",
+        periodo_base: Optional[str] = None,
+        periodo: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Despacha indice_base_100 (varias series) e indice_concentracion_hhi."""
+        return operar_multiserie(
+            ids_series=ids_series,
+            operacion=operacion,
+            periodo_base=periodo_base or "",
+            periodo=periodo or "",
+        )
+
+    def comparar_tramos_temporales(
+        self,
+        id_serie: str,
+        rangos_json: Union[str, List[Dict[str, Any]], Dict[str, Any]],
+        metodos: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Despacha comparar_subperiodos (ej. gobiernos, décadas o ciclos)."""
+        r_str = rangos_json if isinstance(rangos_json, str) else json.dumps(rangos_json, ensure_ascii=False)
+        return comparar_tramos_temporales(id_serie=id_serie, rangos_json=r_str, metodos=metodos)
 
     def listar_series_catalogo(self) -> List[Dict[str, Any]]:
         salida = []
@@ -2083,11 +2328,21 @@ class AgenteBCE:
         series_consultadas = []
         for call in llamadas:
             args = call.get("argumentos", {})
-            for k in ["nombre", "indicador", "serie"]:
+            for k in ["id_serie", "id_serie_a", "id_serie_b", "nombre", "indicador", "serie"]:
                 if k in args and args[k]:
                     series_consultadas.append(args[k])
-            if "series" in args and isinstance(args["series"], list):
-                series_consultadas.extend(args["series"])
+            for k_list in ["ids_series", "series", "indicadores"]:
+                if k_list in args and isinstance(args[k_list], list):
+                    series_consultadas.extend(args[k_list])
+            ret = call.get("retorno", {})
+            if isinstance(ret, dict):
+                sc = ret.get("series_consultadas")
+                if isinstance(sc, dict) and sc.get("clave"):
+                    series_consultadas.append(sc["clave"])
+                elif isinstance(sc, list):
+                    for item_sc in sc[:2]:
+                        if isinstance(item_sc, dict) and (item_sc.get("clave") or item_sc.get("indicador")):
+                            series_consultadas.append(item_sc.get("clave") or item_sc.get("indicador"))
 
         return {
             "respuesta": resp,
