@@ -499,12 +499,67 @@ CATALOGO = {
         "token": "NDE5Mzc6ZTk2ZDFlMDNmNmUyMGVmYg",
         "aliases": ["iti", "terminos de intercambio", "terminos_intercambio_iti"]
     },
+    "Crecimiento Anual del PIB Real (Cuadro 90)": {
+        "grupo": 90, "frecuencia": "Anual", "unidad": "Contribución a la variación porcentual",
+        "ruta": "producto interno bruto (PIB)",
+        "token": "MzgxMTpjMTczMWJlZDM4Zjc0ODI3",
+        "aliases": [
+            "crecimiento pib", "crecimiento del pib", "crecimiento anual del pib",
+            "tasa de crecimiento del pib", "variacion anual del pib", "crecimiento economico",
+            "pib variacion anual", "crecimiento_pib"
+        ]
+    },
+    "Producto Interno Bruto (PIB) Real Anual (Volúmenes Encadenados 2018=100)": {
+        "grupo": 90, "frecuencia": "Anual",
+        "unidad": "Millones de USD encadenados de volumen con año de referencia 2018 , 2018=100",
+        "ruta": "producto interno bruto (PIB)",
+        "token": "MzgxMTpjMTczMWJlZDM4Zjc0ODI3",
+        "aliases": [
+            "pib real", "pib real anual", "pib volumenes encadenados",
+            "pib constante", "pib precios constantes", "pib encadenado"
+        ]
+    },
+    "Producto Interno Bruto (PIB) Nominal Anual (Precios Corrientes)": {
+        "grupo": 90, "frecuencia": "Anual", "unidad": "Millones de USD",
+        "ruta": "producto interno bruto (PIB)",
+        "token": "MzgxMTpjMTczMWJlZDM4Zjc0ODI3",
+        "aliases": [
+            "pib", "producto interno bruto", "pib nominal", "pib anual",
+            "pib precios corrientes", "pib corriente", "valor del pib"
+        ]
+    },
+    "Producto Interno Bruto (PIB) Nominal - Principales Agregados (Cuadro 93)": {
+        "grupo": 93, "frecuencia": "Anual", "unidad": "Millones de USD",
+        "ruta": "producto interno bruto (PIB)",
+        "token": "MzkxMjoyNzZkNTAxODgwOTIwNTRh",
+        "aliases": [
+            "pib cuadro 93", "principales agregados macroeconomicos pib",
+            "pib agregados macroeconomicos"
+        ]
+    },
+    "PIB per cápita Anual (USD Corrientes)": {
+        "grupo": 90, "frecuencia": "Anual", "unidad": "USD",
+        "ruta": "PIB per cápita",
+        "token": "MzgyNjpiM2NlOGM2OTFmNTFkMmEz",
+        "aliases": ["pib per capita", "pib per capita nominal", "pib per capita usd", "pib por habitante"]
+    },
+    "PIB per cápita Real Anual (USD Encadenados 2018=100)": {
+        "grupo": 90, "frecuencia": "Anual", "unidad": "USD, 2018=100",
+        "ruta": "PIB per cápita",
+        "token": "MzgyNjpiM2NlOGM2OTFmNTFkMmEz",
+        "aliases": ["pib per capita real", "pib per capita constante"]
+    },
+    "Valor Agregado Bruto (VAB) Total Anual (Cuadro 91)": {
+        "grupo": 91, "frecuencia": "Anual", "unidad": "Millones de USD",
+        "ruta": "VAB total",
+        "token": "Mzg3NjpkNTUyMjM2NDU4OWYxMTJk",
+        "aliases": ["vab", "vab total", "valor agregado bruto", "vab anual"]
+    },
     "Producto Interno Bruto (PIB) Trimestral": {
         "grupo": 95, "frecuencia": "Trimestral", "unidad": "Porcentaje", "ruta": "producto interno bruto (PIB)",
         "aliases": [
-            "pib", "pib trimestral", "crecimiento pib", "crecimiento del pib",
-            "producto interno bruto", "crecimiento economico", "pib real", "pib per capita",
-            "pib_trimestral", "crecimiento_pib"
+            "pib trimestral", "pib_trimestral", "variacion trimestral del pib",
+            "crecimiento trimestral del pib"
         ]
     },
     "Gasto de Consumo Final Hogares (Trimestral)": {
@@ -602,12 +657,23 @@ def cargar(nombre: str) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         df = pd.DataFrame(filas).drop_duplicates(subset=["fecha"]).set_index("fecha").sort_index()
 
     es_dinamica = nombre.startswith("bce:")
+    cuadro_desc = f"Cuadro {spec['grupo']}"
+    try:
+        for e in indice_series():
+            if e.get("id_grupo") == spec["grupo"] and e.get("cuadro"):
+                cuadro_desc = f"Cuadro {spec['grupo']} ({e['cuadro']})"
+                break
+    except Exception:
+        pass
+
     info = {
         "indicador": res.get("label", nombre) if es_dinamica else nombre,
+        "nombre_serie": res.get("label", nombre),
         "clave": nombre,
         "unidad": spec["unidad"],
         "frecuencia": spec["frecuencia"],
-        "cuadro": f"Cuadro {spec['grupo']}",
+        "cuadro": cuadro_desc,
+        "id_grupo": spec["grupo"],
         "ruta": res.get("ruta", spec["ruta"]),
     }
     return df, info
@@ -724,6 +790,24 @@ def buscar_en_indice(consulta: str, indice: List[Dict[str, Any]], limit: int = 3
         if "bilateral" in ruta_norm and "bilateral" not in q:
             if not any(pais in q for pais in _PAISES_BILATERALES):
                 puntos -= 20
+
+        # Priorización metodológica Cuentas Nacionales: PIB Anual (Cuadros 90 y 93) sobre Trimestral (95) y VAB (91)
+        pide_pib = any(w in q for w in ("pib", "producto interno bruto", "crecimiento"))
+        pide_trimestral = any(w in q for w in ("trimestral", "trimestre", "t1", "t2", "t3", "t4"))
+        pide_vab = any(w in q for w in ("vab", "valor agregado"))
+        gid_item = e.get("id_grupo")
+        if pide_pib and not pide_vab:
+            if "vab" in nom_norm or "valor agregado" in nom_norm:
+                puntos -= 25
+            if not pide_trimestral:
+                if gid_item in (90, 93) and e.get("frecuencia") == "Anual":
+                    puntos += 25
+                    if nom_norm in ("producto interno bruto pib", "pib"):
+                        puntos += 15
+                elif gid_item == 95 or e.get("frecuencia") == "Trimestral":
+                    puntos -= 15
+                elif gid_item == 91:
+                    puntos -= 10
         resultados.append((puntos, -len(e["nombre"]), e))
 
     resultados.sort(key=lambda x: (x[0], x[1]), reverse=True)
@@ -748,16 +832,36 @@ def info_serie(clave: str) -> Optional[Dict[str, Any]]:
 # =====================================================================
 # 4. TRANSFORMACIONES Y AGREGACIONES VECTORIZADAS (PANDAS)
 # =====================================================================
+def _inferir_lag_interanual(s: pd.Series) -> int:
+    """Infiere el desfase interanual según la frecuencia del DatetimeIndex (1=Anual, 4=Trimestral, 12=Mensual)."""
+    if len(s) < 2:
+        return 1
+    try:
+        diffs = s.index.to_series().diff().dropna().dt.days
+        if diffs.empty:
+            return 1
+        mediana_dias = float(diffs.median())
+        if mediana_dias >= 250:
+            return 1
+        if mediana_dias >= 60:
+            return 4
+    except Exception:
+        pass
+    return 12
+
+
 def transformar(s: pd.Series, trans: str = "nivel") -> pd.Series:
-    """Aplica transformaciones matemáticas vectorizadas en pandas."""
+    """Aplica transformaciones matemáticas vectorizadas en pandas ajustando el desfase según la frecuencia."""
     if s.empty or trans == "nivel":
         return s
     if trans == "var_periodo":
         return (s.pct_change() * 100.0).dropna()
     if trans == "var_interanual":
-        return (s.pct_change(12) * 100.0).dropna()
+        lag = _inferir_lag_interanual(s)
+        return (s.pct_change(lag) * 100.0).dropna()
     if trans == "dif_interanual":
-        return (s - s.shift(12)).dropna()
+        lag = _inferir_lag_interanual(s)
+        return (s - s.shift(lag)).dropna()
     return s
 
 

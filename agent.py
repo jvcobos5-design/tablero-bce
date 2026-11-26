@@ -252,6 +252,57 @@ def _buscar_series_familia_bce(consulta: str, limit: int = 30) -> List[Dict[str,
         )
         resultados.extend(series_134)
 
+    # 5. Cuentas Nacionales: Enfoque del Ingreso (Cuadro 92 - 4.3.3, cobertura 2018-2024)
+    if any(k in q for k in ("enfoque del ingreso", "cuadro 92", "4 3 3", "remuneraciones", "excedente bruto", "ingreso mixto", "otros elementos del pib")):
+        series_92 = _extraer_series_de_cuadro(
+            client_bce, 92, "Anual", "Millones de USD",
+            "Cuadro 92 (4.3.3 Producto interno bruto (PIB): Enfoque del ingreso)"
+        )
+        resultados.extend(series_92)
+
+    # 6. Cuentas Nacionales Anuales: PIB (prioriza Cuadros 90 y 93 sobre Trimestral 95 y VAB 91)
+    pide_pib = any(k in q for k in ("pib", "producto interno bruto", "crecimiento del pib", "crecimiento pib", "cuentas nacionales"))
+    pide_trimestral = any(k in q for k in ("trimestral", "trimestre", "t1", "t2", "t3", "t4"))
+    pide_vab = any(k in q for k in ("vab", "valor agregado", "enfoque de la produccion", "cuadro 91"))
+    if pide_pib and not pide_trimestral and not pide_vab:
+        # Extraer series principales de PIB Anual en Cuadro 90 (Variación %, Volúmenes encadenados 2018=100, Precios corrientes y Per cápita)
+        s90_var = _extraer_series_de_cuadro(
+            client_bce, 90, "Anual", "Contribución a la variación porcentual",
+            "Cuadro 90 (4.3.1 Producto Interno Bruto (PIB): Enfoque del Gasto)",
+            filtro_ruta="producto interno bruto"
+        )
+        s90_real = _extraer_series_de_cuadro(
+            client_bce, 90, "Anual", "Millones de USD encadenados de volumen con año de referencia 2018 , 2018=100",
+            "Cuadro 90 (4.3.1 Producto Interno Bruto (PIB): Enfoque del Gasto)",
+            filtro_ruta="producto interno bruto"
+        )
+        s90_nom = _extraer_series_de_cuadro(
+            client_bce, 90, "Anual", "Millones de USD",
+            "Cuadro 90 (4.3.1 Producto Interno Bruto (PIB): Enfoque del Gasto)",
+            filtro_ruta="producto interno bruto"
+        )
+        s93_nom = _extraer_series_de_cuadro(
+            client_bce, 93, "Anual", "Millones de USD",
+            "Cuadro 93 (4.3.4 Principales Agregados Macroeconómicos)",
+            filtro_ruta="producto interno bruto"
+        )
+        s90_pc_nom = _extraer_series_de_cuadro(
+            client_bce, 90, "Anual", "USD",
+            "Cuadro 90 (4.3.1 Producto Interno Bruto (PIB): Enfoque del Gasto)",
+            filtro_ruta="pib per capita"
+        )
+        s90_pc_real = _extraer_series_de_cuadro(
+            client_bce, 90, "Anual", "USD, 2018=100",
+            "Cuadro 90 (4.3.1 Producto Interno Bruto (PIB): Enfoque del Gasto)",
+            filtro_ruta="pib per capita"
+        )
+        if "crecimiento" in q or "variacion" in q or "tasa" in q:
+            resultados.extend(s90_var + s90_real + s90_nom + s93_nom + s90_pc_real + s90_pc_nom)
+        elif "real" in q or "encadenado" in q or "constante" in q or "volumen" in q:
+            resultados.extend(s90_real + s90_var + s90_nom + s93_nom + s90_pc_real + s90_pc_nom)
+        else:
+            resultados.extend(s90_nom + s90_real + s90_var + s93_nom + s90_pc_nom + s90_pc_real)
+
     return resultados[:limit]
 
 
@@ -305,7 +356,15 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
                 vistos.add(ind_key)
 
         # 2. Catálogo curado principal
+        pide_pib_b = any(w in q for w in ("pib", "producto interno bruto", "crecimiento"))
+        pide_trim_b = any(w in q for w in ("trimestral", "trimestre"))
+        pide_vab_b = any(w in q for w in ("vab", "valor agregado"))
         for n, meta in CATALOGO.items():
+            grupo_m = meta.get("grupo")
+            if pide_pib_b and not pide_vab_b and grupo_m == 91:
+                continue
+            if pide_pib_b and not pide_trim_b and grupo_m == 95:
+                continue
             txt = normalize_text(f"{n} {' '.join(meta.get('aliases', []))}")
             if q and (q in txt or any(w in txt for w in q.split() if len(w) >= 3)):
                 if n not in vistos:
@@ -315,7 +374,7 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
                         "ruta": meta.get("ruta", ""),
                         "unidad": meta.get("unidad"),
                         "frecuencia": meta.get("frecuencia"),
-                        "cuadro": f"Cuadro {meta.get('grupo')}"
+                        "cuadro": f"Cuadro {grupo_m}"
                     })
                     vistos.add(n)
 
@@ -372,19 +431,47 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
     if nombre_tool == "consultar_serie":
         resolved_key = _resolver(ctx, a["indicador"])
         _, info_meta = ctx["cargar"](resolved_key)
+        agregacion = a.get("agregacion", "ninguna")
+        s_full = agregar_anual(_serie(ctx, resolved_key, trans), agregacion)
         s = agregar_anual(
             _serie(ctx, resolved_key, trans, a.get("desde"), a.get("hasta")),
-            a.get("agregacion", "ninguna")
+            agregacion
         )
+        rango_disp = f"{_fmt_idx(s_full.index[0])} a {_fmt_idx(s_full.index[-1])}" if not s_full.empty else "Sin datos"
+        nombre_oficial = info_meta.get("nombre_serie", info_meta.get("indicador", a["indicador"]))
+        cuadro_oficial = info_meta.get("cuadro", "")
         if s.empty:
-            return {"indicador": info_meta.get("indicador", a["indicador"]), "total_filas": 0, "datos": []}
-        return {
+            periodo_req = f"{a.get('desde', '')} a {a.get('hasta', '')}".strip(" a") or "el período solicitado"
+            return {
+                "indicador": info_meta.get("indicador", a["indicador"]),
+                "nombre_serie": nombre_oficial,
+                "clave": resolved_key,
+                "cuadro": cuadro_oficial,
+                "ruta": info_meta.get("ruta", ""),
+                "unidad": info_meta.get("unidad", ""),
+                "frecuencia": info_meta.get("frecuencia", ""),
+                "rango_oficial_disponible_bcedata": rango_disp,
+                "total_filas": 0,
+                "valores_por_periodo": {},
+                "datos": [],
+                "mensaje_sin_datos": (
+                    f"No existen datos disponibles en BCEData para {nombre_oficial} ({cuadro_oficial}) en {periodo_req}. "
+                    f"El rango disponible en BCEData para esta serie es {rango_disp}. "
+                    "PROHIBIDO estimar, interpolar, deducir o inventar cifras."
+                )
+            }
+        s_tail = s.tail(MAX_FILAS)
+        out_serie = {
             "indicador": info_meta.get("indicador", a["indicador"]),
+            "nombre_serie": nombre_oficial,
             "clave": resolved_key,
-            "cuadro": info_meta.get("cuadro", ""),
+            "cuadro": cuadro_oficial,
             "ruta": info_meta.get("ruta", ""),
             "unidad": info_meta.get("unidad", ""),
             "frecuencia": info_meta.get("frecuencia", ""),
+            "transformacion_aplicada": trans,
+            "agregacion_aplicada": agregacion,
+            "rango_oficial_disponible_bcedata": rango_disp,
             "desde": _fmt_idx(s.index[0]),
             "hasta": _fmt_idx(s.index[-1]),
             "primera": {"periodo": _fmt_idx(s.index[0]), "valor": round(float(s.iloc[0]), 4)},
@@ -392,15 +479,59 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
             "media": round(float(s.mean()), 4),
             "total_filas": len(s),
             "mostrando_ultimas": min(len(s), MAX_FILAS),
-            "datos": _filas(s.tail(MAX_FILAS))
+            "valores_por_periodo": {_fmt_idx(i): round(float(v), 4) for i, v in s_tail.items()},
+            "datos": _filas(s_tail)
         }
+        if trans == "nivel" and len(s_full) > 1:
+            s_var = (s_full.pct_change() * 100.0).dropna()
+            if a.get("desde"):
+                try:
+                    s_var = s_var[s_var.index >= pd.Timestamp(a["desde"])]
+                except Exception:
+                    pass
+            if a.get("hasta"):
+                try:
+                    s_var = s_var[s_var.index <= pd.Timestamp(a["hasta"])]
+                except Exception:
+                    pass
+            if not s_var.empty:
+                out_serie["variacion_porcentual_por_periodo"] = {
+                    _fmt_idx(i): round(float(v), 4) for i, v in s_var.tail(MAX_FILAS).items()
+                }
+        return out_serie
 
     if nombre_tool == "estadisticas":
-        s = _serie(ctx, a["indicador"], trans, a.get("desde"), a.get("hasta"))
+        resolved_key = _resolver(ctx, a["indicador"])
+        _, info_meta = ctx["cargar"](resolved_key)
+        s_full = _serie(ctx, resolved_key, trans)
+        s = _serie(ctx, resolved_key, trans, a.get("desde"), a.get("hasta"))
+        rango_disp = f"{_fmt_idx(s_full.index[0])} a {_fmt_idx(s_full.index[-1])}" if not s_full.empty else "Sin datos"
+        nombre_oficial = info_meta.get("nombre_serie", info_meta.get("indicador", a["indicador"]))
+        cuadro_oficial = info_meta.get("cuadro", "")
         if s.empty:
-            return {"error": "Sin datos en ese rango para el indicador solicitado."}
-        nivel = _serie(ctx, a["indicador"], "nivel", a.get("desde"), a.get("hasta"))
+            periodo_req = f"{a.get('desde', '')} a {a.get('hasta', '')}".strip(" a") or "el período solicitado"
+            return {
+                "indicador": info_meta.get("indicador", a["indicador"]),
+                "nombre_serie": nombre_oficial,
+                "clave": resolved_key,
+                "cuadro": cuadro_oficial,
+                "ruta": info_meta.get("ruta", ""),
+                "unidad": info_meta.get("unidad", ""),
+                "frecuencia": info_meta.get("frecuencia", ""),
+                "rango_oficial_disponible_bcedata": rango_disp,
+                "error": f"No existen datos disponibles en BCEData para {nombre_oficial} en {periodo_req}. Rango disponible: {rango_disp}."
+            }
+        nivel = _serie(ctx, resolved_key, "nivel", a.get("desde"), a.get("hasta"))
         out = {
+            "indicador": info_meta.get("indicador", a["indicador"]),
+            "nombre_serie": nombre_oficial,
+            "clave": resolved_key,
+            "cuadro": cuadro_oficial,
+            "ruta": info_meta.get("ruta", ""),
+            "unidad": info_meta.get("unidad", ""),
+            "frecuencia": info_meta.get("frecuencia", ""),
+            "transformacion_aplicada": trans,
+            "rango_oficial_disponible_bcedata": rango_disp,
             "observaciones": len(s),
             "primera": {"fecha": _fmt_idx(s.index[0]), "valor": round(float(s.iloc[0]), 4)},
             "ultima": {"fecha": _fmt_idx(s.index[-1]), "valor": round(float(s.iloc[-1]), 4)},
@@ -408,6 +539,7 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
             "mediana": round(float(s.median()), 4),
             "maximo": {"fecha": _fmt_idx(s.idxmax()), "valor": round(float(s.max()), 4)},
             "minimo": {"fecha": _fmt_idx(s.idxmin()), "valor": round(float(s.min()), 4)},
+            "valores_por_periodo": {_fmt_idx(i): round(float(v), 4) for i, v in s.tail(MAX_FILAS).items()},
         }
         if len(nivel) > 1 and nivel.iloc[0] != 0:
             out["variacion_acumulada_pct_del_nivel"] = round(float(nivel.iloc[-1] / nivel.iloc[0] - 1) * 100, 4)
@@ -415,19 +547,45 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
         return out
 
     if nombre_tool == "ranking":
+        resolved_key = _resolver(ctx, a["indicador"])
+        _, info_meta = ctx["cargar"](resolved_key)
         s = agregar_anual(
-            _serie(ctx, a["indicador"], trans, a.get("desde"), a.get("hasta")),
+            _serie(ctx, resolved_key, trans, a.get("desde"), a.get("hasta")),
             a.get("agregacion", "ninguna")
         )
         s = s.sort_values(ascending=(a.get("orden", "desc") == "asc")).head(int(a.get("n", 5)))
-        return _filas(s)
+        return {
+            "indicador": info_meta.get("indicador", a["indicador"]),
+            "nombre_serie": info_meta.get("nombre_serie", info_meta.get("indicador", a["indicador"])),
+            "clave": resolved_key,
+            "cuadro": info_meta.get("cuadro", ""),
+            "ruta": info_meta.get("ruta", ""),
+            "unidad": info_meta.get("unidad", ""),
+            "frecuencia": info_meta.get("frecuencia", ""),
+            "transformacion_aplicada": trans,
+            "agregacion_aplicada": a.get("agregacion", "ninguna"),
+            "orden": a.get("orden", "desc"),
+            "valores_por_periodo": {_fmt_idx(i): round(float(v), 4) for i, v in s.items()},
+            "ranking": _filas(s)
+        }
 
     if nombre_tool == "comparar":
         tabla = {}
+        metadatos = {}
         for n in a["indicadores"]:
-            s = agregar_anual(_serie(ctx, n, trans), a.get("agregacion", "suma_anual"))
+            resolved_key = _resolver(ctx, n)
+            _, info_meta = ctx["cargar"](resolved_key)
+            s = agregar_anual(_serie(ctx, resolved_key, trans), a.get("agregacion", "suma_anual"))
             tabla[n] = {int(y): (round(float(s[y]), 4) if y in s.index else None) for y in a["anios"]}
-        return tabla
+            metadatos[n] = {
+                "nombre_serie": info_meta.get("nombre_serie", info_meta.get("indicador", n)),
+                "clave": resolved_key,
+                "cuadro": info_meta.get("cuadro", ""),
+                "ruta": info_meta.get("ruta", ""),
+                "unidad": info_meta.get("unidad", ""),
+                "frecuencia": info_meta.get("frecuencia", "")
+            }
+        return {"metadatos_series": metadatos, "valores_por_periodo": tabla}
 
     return {"error": f"Herramienta desconocida: {nombre_tool}"}
 
@@ -437,12 +595,15 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
 # ----------------------------------------------------------------------------
 def _correr(nombre: str, **args) -> dict:
     args = {k: v for k, v in args.items() if v not in ("", None)}
-    LLAMADAS.append({"herramienta": nombre, "argumentos": args})
+    registro = {"herramienta": nombre, "argumentos": args}
+    LLAMADAS.append(registro)
     try:
         res = ejecutar(nombre, args, _CTX)
+        salida = res if isinstance(res, dict) else {"resultado": res}
     except Exception as e:
-        return {"error": str(e)}
-    return res if isinstance(res, dict) else {"resultado": res}
+        salida = {"error": str(e)}
+    registro["retorno"] = salida
+    return salida
 
 
 def listar_indicadores() -> dict:
@@ -604,7 +765,8 @@ def _es_consulta_fuera_de_dominio(pregunta: str, historial: Optional[list] = Non
 
 
 def sistema(nombres: list) -> str:
-    """Prompt de sistema con delimitación estricta de dominio, grounding exclusivo en BCEData y resolución completa de series."""
+    """Prompt de sistema con delimitación estricta de dominio, grounding exclusivo en BCEData,
+    manejo estricto de datos vacíos, reglas metodológicas de Cuentas Nacionales (PIB vs. VAB) y resolución de familias."""
     return (
         "Eres un agente especializado exclusivamente en información macroeconómica, coyuntura económica nacional "
         "y datos oficiales del Banco Central del Ecuador (BCEData). "
@@ -617,13 +779,34 @@ def sistema(nombres: list) -> str:
         "deportes, trivia, economía interna de otros países sin relación bilateral con Ecuador u otros temas ajenos a la economía ecuatoriana, "
         "rechaza la solicitud de inmediato respondiendo ÚNICAMENTE con esta frase exacta:\n"
         f"   \"{MENSAJE_FUERA_DE_DOMINIO}\"\n\n"
-        "2. PROHIBICIÓN ABSOLUTA DE FUENTES EXTERNAS O DATOS INVENTADOS (GROUNDING ESTRICTO EN BCEDATA):\n"
+        "2. CERO ALUCINACIONES, PROHIBICIÓN DE CÁLCULOS MANUALES Y MANEJO ESTRICTO DE DATOS VACÍOS:\n"
         "   - TODOS los datos numéricos, series, fechas, tasas, porcentajes, montos y afirmaciones cuantitativas deben provenir "
-        "EXCLUSIVAMENTE de las herramientas conectadas a la API de BCEData (listar_indicadores, buscar_indicador, consultar_serie, estadisticas, ranking, comparar).\n"
-        "   - Está ESTRICTAMENTE PROHIBIDO usar tu conocimiento paramétrico para inventar cifras, aproximar números de memoria, "
-        "completar períodos faltantes, estimar valores no devueltos por la API o citar fuentes externas a BCEData.\n"
-        "   - Si una serie o período específico no existe o no tiene datos publicados en BCEData, debes indicarlo explícitamente sin estimar ni inventar valores.\n\n"
-        "3. COBERTURA COMPLETA DE FAMILIAS DE SERIES Y PRECISIÓN EN COINCIDENCIA EXACTA:\n"
+        "EXCLUSIVAMENTE y TEXTUALMENTE del retorno JSON de las herramientas en Python conectadas a la API de BCEData "
+        "(listar_indicadores, buscar_indicador, consultar_serie, estadisticas, ranking, comparar).\n"
+        "   - Prohibición de cálculos manuales: está ESTRICTAMENTE PROHIBIDO que calcules tasas de crecimiento, variaciones porcentuales, "
+        "promedios, sumas o diferencias manualmente. Toda cifra o variación porcentual citada debe salir textualmente del JSON devuelto por Python "
+        "(campos `valores_por_periodo`, `datos`, `variacion_porcentual_por_periodo`, `media`, etc.).\n"
+        "   - Manejo estricto de datos vacíos o períodos inexistentes: si una herramienta devuelve lista vacía (`datos: []`), `null`, error "
+        "o no contiene el período exacto solicitado (por ejemplo, el año 2008 en el Cuadro 92 - Enfoque del Ingreso, cuya cobertura en BCEData es únicamente 2018–2024), "
+        "está ESTRICTAMENTE PROHIBIDO estimar, completar, interpolar o deducir cifras mediante identidades contables o conocimiento previo. "
+        "En ese caso, debes responder explícitamente con la fórmula:\n"
+        "     \"No existen datos disponibles en BCEData para [nombre de la serie] en [período].\" (indicando el rango de períodos que sí existe en BCEData).\n"
+        "   - Verificación ante correcciones del usuario: si el usuario cuestiona o corrige una cifra en el chat, NUNCA aceptes ni repitas el número "
+        "del usuario a ciegas. Debes volver a invocar la herramienta correspondiente (`consultar_serie`, `buscar_indicador`, `estadisticas`) "
+        "para verificar contra BCEData antes de confirmar o rectificar el dato.\n\n"
+        "3. REGLAS METODOLÓGICAS DE CUENTAS NACIONALES (PIB VS. VAB Y FRECUENCIA ANUAL):\n"
+        "   - Crecimiento y valor anual del PIB: cuando el usuario pregunte por el crecimiento o valor anual del PIB (sin pedir explícitamente trimestres), "
+        "prioriza SIEMPRE las series de **Cuentas Nacionales Anuales** del **Cuadro 90 (4.3.1 Producto Interno Bruto: Enfoque del Gasto)** "
+        "o del **Cuadro 93 (4.3.4 Principales Agregados Macroeconómicos)** antes que el PIB Trimestral (Cuadro 95):\n"
+        "     * Para crecimiento anual del PIB real: usa `'Crecimiento Anual del PIB Real (Cuadro 90)'` (unidad: `Contribución a la variación porcentual`, Cuadro 90) "
+        "o la variación de `'Producto Interno Bruto (PIB) Real Anual (Volúmenes Encadenados 2018=100)'`.\n"
+        "     * Para nivel del PIB real anual: usa `'Producto Interno Bruto (PIB) Real Anual (Volúmenes Encadenados 2018=100)'` (Cuadro 90, volúmenes encadenados 2018=100).\n"
+        "     * Para nivel del PIB nominal anual: usa `'Producto Interno Bruto (PIB) Nominal Anual (Precios Corrientes)'` (Cuadro 90 o Cuadro 93, precios corrientes en Millones de USD).\n"
+        "   - Prohibición de promediar tasas trimestrales: NUNCA promedies ni sumes la variación de los 4 trimestres del Cuadro 95 para reportar el crecimiento anual del PIB.\n"
+        "   - Diferenciación estricta entre VAB y PIB: el **VAB Total** (Valor Agregado Bruto, Cuadro 91 / 4.3.2 *Enfoque de la Producción* o Cuadro 92) "
+        "NO es sinónimo de PIB (PIB = VAB Total + Otros elementos del PIB / Impuestos netos sobre los productos). "
+        "NUNCA presentes el VAB Total como si fuera el PIB total de la economía.\n\n"
+        "4. COBERTURA COMPLETA DE FAMILIAS DE SERIES Y PRECISIÓN EN COINCIDENCIA EXACTA:\n"
         "   - Familias completas de indicadores: cuando el usuario pregunte por una categoría o grupo (por ejemplo, 'índices de precios de exportación' / IPX, "
         "'índices de precios de importación' / IPM, o 'índices de tipo de cambio real'), NO te limites a una sola serie por defecto (como petróleo). "
         "Invoca buscar_indicador, lista y consulta todas las series disponibles relacionadas en BCEData y presenta el desglose completo de series encontradas antes de resumir.\n"
@@ -744,8 +927,22 @@ def _identificar_indicador(norm: str, ctx: dict) -> Optional[str]:
         return "Petróleo WTI (Mercado Internacional)"
     if ("ipx" in norm or "indice" in norm) and ("petroleo" in norm or "crudo" in norm):
         return "Índice de Precios de Exportación: Petróleo Crudo (IPX)"
+    if any(k in norm for k in ("enfoque del ingreso", "cuadro 92", "4 3 3", "remuneraciones", "excedente bruto", "ingreso mixto", "otros elementos del pib")):
+        return None
     if re.search(r'\b(pib|producto interno|crecimiento economico|cuentas nacionales)\b', norm):
-        return "Producto Interno Bruto (PIB) Trimestral"
+        if any(w in norm for w in ("trimestral", "trimestre", "1t", "2t", "3t", "4t", "t1", "t2", "t3", "t4")):
+            return "Producto Interno Bruto (PIB) Trimestral"
+        if "per capita" in norm or "por habitante" in norm:
+            if any(w in norm for w in ("real", "constante", "encadenad", "2018")):
+                return "PIB per cápita Real Anual (USD Encadenados 2018=100)"
+            return "PIB per cápita Anual (USD Corrientes)"
+        if any(w in norm for w in ("crecimiento", "variacion", "tasa")):
+            return "Crecimiento Anual del PIB Real (Cuadro 90)"
+        if any(w in norm for w in ("real", "constante", "encadenad", "volumen")):
+            return "Producto Interno Bruto (PIB) Real Anual (Volúmenes Encadenados 2018=100)"
+        if "cuadro 93" in norm or "agregados macroeconomicos" in norm:
+            return "Producto Interno Bruto (PIB) Nominal - Principales Agregados (Cuadro 93)"
+        return "Producto Interno Bruto (PIB) Nominal Anual (Precios Corrientes)"
     if re.search(r'\b(consumo|gasto de hogares)\b', norm):
         return "Gasto de Consumo Final Hogares (Trimestral)"
     if re.search(r'\b(inversion|fbkf|capital fijo)\b', norm):
@@ -829,7 +1026,8 @@ def _formatear_respuesta_serie(
 ) -> str:
     """Formatea un análisis estadístico completo para cualquier serie (del catálogo o de los 81 cuadros del BCE)."""
     if s.empty:
-        return f"No se encontraron observaciones numéricas disponibles para **{nombre_mostrar}** ({cuadro})."
+        periodo_txt = f" en **{anio}**" if anio else ""
+        return f"No existen datos disponibles en BCEData para **{nombre_mostrar}** ({cuadro}){periodo_txt}."
 
     # A. Consulta de Ranking Mayor o Menor
     es_menor = any(w in p for w in ["menor", "mas bajo", "mas baja", "minimo", "minima", "piso", "peor"])
@@ -854,9 +1052,9 @@ def _formatear_respuesta_serie(
         if s_anio.empty:
             return (
                 f"### {nombre_mostrar} ({cuadro})\n\n"
-                f"No hay observaciones publicadas para el año **{anio}**. "
-                f"El rango histórico oficial disponible en BCE Data va desde **{_fmt_idx(s.index[0])}** hasta **{_fmt_idx(s.index[-1])}**. "
-                f"El último valor registrado es **{s.iloc[-1]:,.2f} {unidad}** ({_fmt_idx(s.index[-1])})."
+                f"No existen datos disponibles en BCEData para **{nombre_mostrar}** en **{anio}**.\n\n"
+                f"El rango histórico oficial disponible en **BCEData ({cuadro})** va desde **{_fmt_idx(s.index[0])}** hasta **{_fmt_idx(s.index[-1])}** "
+                f"(último valor registrado: **{s.iloc[-1]:,.2f} {unidad}** en **{_fmt_idx(s.index[-1])}**)."
             )
 
         # Caso con trimestre
@@ -960,8 +1158,8 @@ def _responder_familia_indicadores(p: str, ctx: dict, anio: Optional[int], mes: 
         and not any(w in p for w in ("petroleo", "crudo", "wti", "oriente", "napo"))
     )
     if es_ipx:
-        LLAMADAS.append({"herramienta": "buscar_indicador", "argumentos": {"consulta": "Índice de precios de exportaciones (IPX)"}})
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Índice de Precios de Exportación: Total (IPX)"}})
+        _correr("buscar_indicador", consulta="Índice de precios de exportaciones (IPX)")
+        _correr("consultar_serie", indicador="Índice de Precios de Exportación: Total (IPX)")
         series_132 = _extraer_series_de_cuadro(
             client_bce, 132, "Mensual", "Indice",
             "Cuadro 132 (3.5.1 Índices de Precios, Valor y Volumen de Exportaciones por Grupo de Productos)",
@@ -1023,8 +1221,8 @@ def _responder_familia_indicadores(p: str, ctx: dict, anio: Optional[int], mes: 
     # 2. Familia IPM: Índices de Precios de Importaciones (Cuadro 133 y Cuadro 134)
     es_ipm = any(k in p for k in ("ipm", "precio de importac", "precios de importac", "precios importac", "indice de importac", "indices de importac"))
     if es_ipm:
-        LLAMADAS.append({"herramienta": "buscar_indicador", "argumentos": {"consulta": "Índice de precios de importaciones (IPM)"}})
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Índice de Precios de Importación: Total (IPM)"}})
+        _correr("buscar_indicador", consulta="Índice de precios de importaciones (IPM)")
+        _correr("consultar_serie", indicador="Índice de Precios de Importación: Total (IPM)")
         series_133 = _extraer_series_de_cuadro(
             client_bce, 133, "Mensual", "Indice",
             "Cuadro 133 (3.5.2 Índices de Precios, Valor y Volumen de Importaciones por Uso o Destino Económico)",
@@ -1062,7 +1260,7 @@ def _responder_familia_indicadores(p: str, ctx: dict, anio: Optional[int], mes: 
         if pais_solicitado:
             match_pais = next((s for s in series_c6 if pais_solicitado in normalize_text(f"{s['nombre']} {s['ruta']}")), None)
             if match_pais:
-                LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": match_pais["clave"]}})
+                _correr("consultar_serie", indicador=match_pais["clave"])
                 s_pd = _serie(ctx, match_pais["clave"], "nivel")
                 return _formatear_respuesta_serie(
                     s_pd,
@@ -1075,8 +1273,8 @@ def _responder_familia_indicadores(p: str, ctx: dict, anio: Optional[int], mes: 
         # Caso 3B: El usuario pidió la familia completa de índices de tipo de cambio real
         efectivo_item = next((s for s in series_c6 if "efectivo real" in normalize_text(f"{s['nombre']} {s['ruta']}")), series_c6[0])
         if pide_todos:
-            LLAMADAS.append({"herramienta": "buscar_indicador", "argumentos": {"consulta": "Índice de Tipo de Cambio Efectivo Real (ITER)"}})
-            LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Índice de Tipo de Cambio Efectivo Real (ITER)"}})
+            _correr("buscar_indicador", consulta="Índice de Tipo de Cambio Efectivo Real (ITER)")
+            _correr("consultar_serie", indicador="Índice de Tipo de Cambio Efectivo Real (ITER)")
             lineas_c6 = "\n".join([
                 f"- **{s['nombre']}** (*Ruta:* `{s['ruta']}`): **{s['ultimo_valor']:,.2f}** (Corte: {s['ultimo_periodo']} | Rango: {s['desde']} a {s['hasta']})"
                 for s in series_c6
@@ -1092,7 +1290,7 @@ def _responder_familia_indicadores(p: str, ctx: dict, anio: Optional[int], mes: 
             )
 
         # Caso 3C: El usuario pidió 'ITER', 'ITER efectivo' o 'Índice de Tipo de Cambio Efectivo Real' -> Coincidencia exacta con la serie global EFECTIVO REAL
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Índice de Tipo de Cambio Efectivo Real (ITER)"}})
+        _correr("consultar_serie", indicador="Índice de Tipo de Cambio Efectivo Real (ITER)")
         s_iter = _serie(ctx, "Índice de Tipo de Cambio Efectivo Real (ITER)", "nivel")
         resp_base = _formatear_respuesta_serie(
             s_iter,
@@ -1108,6 +1306,57 @@ def _responder_familia_indicadores(p: str, ctx: dict, anio: Optional[int], mes: 
         )
         return resp_base
 
+    # 4. Cuadro 92 (4.3.3 Producto interno bruto (PIB): Enfoque del ingreso, cobertura exclusiva 2018-2024)
+    if any(k in p for k in ("enfoque del ingreso", "cuadro 92", "4 3 3", "remuneraciones", "excedente bruto", "ingreso mixto", "otros elementos del pib")):
+        series_92 = _extraer_series_de_cuadro(
+            client_bce, 92, "Anual", "Millones de USD",
+            "Cuadro 92 (4.3.3 Producto interno bruto (PIB): Enfoque del ingreso)"
+        )
+        if series_92:
+            _correr("buscar_indicador", consulta="Cuadro 92 Enfoque del Ingreso")
+            for s92 in series_92:
+                _correr(
+                    "consultar_serie",
+                    indicador=s92["clave"],
+                    desde=(f"{anio}-01-01" if anio else ""),
+                    hasta=(f"{anio}-12-31" if anio else "")
+                )
+            rango_92 = f"{series_92[0]['desde']} a {series_92[0]['hasta']}"
+            if anio and (anio < int(str(series_92[0]["desde"])[:4]) or anio > int(str(series_92[0]["hasta"])[:4])):
+                lineas_vacias = "\n".join([
+                    f"- No existen datos disponibles en BCEData para **{s['nombre']}** (`{s['ruta']}`) en **{anio}**."
+                    for s in series_92
+                ])
+                return (
+                    f"### Cuadro 92 (4.3.3 Producto Interno Bruto: Enfoque del Ingreso) — Año {anio}\n\n"
+                    f"No existen datos disponibles en BCEData para **Producto Interno Bruto (PIB): Enfoque del Ingreso (Cuadro 92)** en **{anio}**.\n\n"
+                    f"{lineas_vacias}\n\n"
+                    f"> ℹ️ **Verificación oficial en BCEData:** El **Cuadro 92 (4.3.3 Enfoque del Ingreso)** tiene cobertura oficial publicada únicamente desde **{rango_92}**. "
+                    "De acuerdo con las reglas de integridad estadística, no se estiman ni deducen valores para años fuera de ese rango."
+                )
+            lineas_92 = []
+            for s in series_92:
+                if anio:
+                    s_pd = _serie(ctx, s["clave"], "nivel")
+                    s_a = s_pd[s_pd.index.year == anio]
+                    if not s_a.empty:
+                        lineas_92.append(f"- **{s['nombre']}** (*Ruta:* `{s['ruta']}`): **{s_a.iloc[-1]:,.3f} {s['unidad']}** (Año {anio})")
+                    else:
+                        lineas_92.append(f"- No existen datos disponibles en BCEData para **{s['nombre']}** en **{anio}**.")
+                else:
+                    lineas_92.append(
+                        f"- **{s['nombre']}** (*Ruta:* `{s['ruta']}`): **{s['ultimo_valor']:,.3f} {s['unidad']}** "
+                        f"(Corte: {s['ultimo_periodo']} | Rango disponible: {s['desde']} a {s['hasta']})"
+                    )
+            desglose_92 = "\n".join(lineas_92)
+            titulo_a = f" — Año {anio}" if anio else f" (Cobertura oficial: {rango_92})"
+            return (
+                f"### Cuadro 92 (4.3.3 Producto Interno Bruto: Enfoque del Ingreso){titulo_a}\n\n"
+                "De acuerdo con los registros oficiales de **BCEData (Cuadro 92 - 4.3.3 Enfoque del Ingreso)**, los componentes publicados "
+                "(con diferenciación estricta entre **Valor Agregado Bruto VAB** y **Producto Interno Bruto PIB = VAB + Otros elementos del PIB**) son:\n\n"
+                f"{desglose_92}"
+            )
+
     return None
 
 
@@ -1121,7 +1370,7 @@ def _responder_hitos_gobiernos_bce(p: str, ctx: dict) -> Optional[str]:
         return None
 
     s_inf = _serie(ctx, "Inflación Anual (IPC)", "nivel")
-    s_pib = _serie(ctx, "Producto Interno Bruto (PIB) Trimestral", "nivel")
+    s_pib = _serie(ctx, "Crecimiento Anual del PIB Real (Cuadro 90)", "nivel")
     s_rin = _serie(ctx, "Reservas Internacionales (RI)", "nivel")
     s_bal = _serie(ctx, "Balanza Comercial Total", "nivel")
     s_embi = _serie(ctx, "Riesgo País (EMBI+)", "nivel")
@@ -1129,12 +1378,12 @@ def _responder_hitos_gobiernos_bce(p: str, ctx: dict) -> Optional[str]:
 
     for ind_g in (
         "Inflación Anual (IPC)",
-        "Producto Interno Bruto (PIB) Trimestral",
+        "Crecimiento Anual del PIB Real (Cuadro 90)",
         "Reservas Internacionales (RI)",
         "Balanza Comercial Total",
         "Riesgo País (EMBI+)"
     ):
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": ind_g}})
+        _correr("consultar_serie", indicador=ind_g)
 
     periodos_gob = [
         ("2000–2006 (Consolidación de la Dolarización)", 2000, 2006, "correa" not in p and "moreno" not in p and "lasso" not in p and "noboa" not in p),
@@ -1163,8 +1412,8 @@ def _responder_hitos_gobiernos_bce(p: str, ctx: dict) -> Optional[str]:
             )
         if not pib_sub.empty:
             partes_datos.append(
-                f"una tasa de variación del **PIB Trimestral (Cuadro 95)** con media de **{pib_sub.mean():.2f}%** por trimestre "
-                f"(rango entre {pib_sub.min():.2f}% y {pib_sub.max():.2f}%)"
+                f"un **Crecimiento Anual del PIB Real (Cuadro 90 - Enfoque del Gasto)** con media anual de **{pib_sub.mean():.2f}%** "
+                f"(rango anual entre {pib_sub.min():.2f}% y {pib_sub.max():.2f}%)"
             )
         if not rin_sub.empty:
             partes_datos.append(
@@ -1231,8 +1480,8 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
     if ("precio" in p or "barril" in p or "cotizacion" in p or "ipx" in p or "indice" in p) and ("petroleo" in p or "crudo" in p or "wti" in p or "oriente" in p):
         s_wti = _serie(ctx, "Petróleo WTI (Mercado Internacional)", "nivel")
         s_ipx = _serie(ctx, "Índice de Precios de Exportación: Petróleo Crudo (IPX)", "nivel")
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Petróleo WTI (Mercado Internacional)"}})
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Índice de Precios de Exportación: Petróleo Crudo (IPX)"}})
+        _correr("consultar_serie", indicador="Petróleo WTI (Mercado Internacional)")
+        _correr("consultar_serie", indicador="Índice de Precios de Exportación: Petróleo Crudo (IPX)")
 
         resp = "### Precios e Índices del Petróleo Crudo (BCE Data)\n\n"
         if not s_wti.empty:
@@ -1274,7 +1523,7 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
     if ("inflaci" in p or "ipc" in p or "phillips" in p) and ("desempleo" in p or "empleo" in p or "laboral" in p or "phillips" in p):
         s_inf = _serie(ctx, "Inflación Anual (IPC)", "nivel")
         u_inf = f"{s_inf.iloc[-1]:.2f}% ({_fmt_idx(s_inf.index[-1])})" if not s_inf.empty else "N/D"
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Inflación Anual (IPC)"}})
+        _correr("consultar_serie", indicador="Inflación Anual (IPC)")
         return (
             "### Relación entre Inflación y Desempleo (Teoría Macroeconómica y Caso Ecuador)\n\n"
             "En macroeconomía, la relación entre inflación y desempleo se explica tradicionalmente a través de la **Curva de Phillips**:\n\n"
@@ -1291,7 +1540,7 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
         s_pas = _serie(ctx, "Tasa Pasiva Referencial", "nivel")
         u_tasa = f"{s_tasa.iloc[-1]:.2f}% ({_fmt_idx(s_tasa.index[-1])})" if not s_tasa.empty else "N/D"
         u_pas = f"{s_pas.iloc[-1]:.2f}% ({_fmt_idx(s_pas.index[-1])})" if not s_pas.empty else "N/D"
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Tasa Activa Referencial"}})
+        _correr("consultar_serie", indicador="Tasa Activa Referencial")
         return (
             "### Efecto de las Tasas de Interés sobre la Inflación, el Crédito y la Inversión\n\n"
             "El canal de transmisión de las tasas de interés es el mecanismo central de equilibrio financiero:\n\n"
@@ -1308,8 +1557,8 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
         s_m2 = _serie(ctx, "Liquidez Total (M2)", "nivel")
         u_rin = f"${s_rin.iloc[-1]:,.1f} Millones USD ({_fmt_idx(s_rin.index[-1])})" if not s_rin.empty else "N/D"
         u_m2 = f"${s_m2.iloc[-1]:,.1f} Millones USD ({_fmt_idx(s_m2.index[-1])})" if not s_m2.empty else "N/D"
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Reservas Internacionales (RI)"}})
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Liquidez Total (M2)"}})
+        _correr("consultar_serie", indicador="Reservas Internacionales (RI)")
+        _correr("consultar_serie", indicador="Liquidez Total (M2)")
         return (
             "### Funcionamiento de la Dolarización y la Liquidez en Ecuador (BCE Data)\n\n"
             "En una economía oficialmente dolarizada como la ecuatoriana (desde el año 2000), el Banco Central no emite moneda propia. La oferta monetaria es **endógena** y depende de los flujos netos de la balanza de pagos:\n\n"
@@ -1323,7 +1572,7 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
     if ("riesgo pais" in p or "embi" in p) and es_conceptual:
         s_embi = _serie(ctx, "Riesgo País (EMBI+)", "nivel")
         u_embi = f"{s_embi.iloc[-1]:,.0f} puntos básicos ({_fmt_idx(s_embi.index[-1])})" if not s_embi.empty else "N/D"
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": "Riesgo País (EMBI+)"}})
+        _correr("consultar_serie", indicador="Riesgo País (EMBI+)")
         return (
             "### Qué es el Riesgo País (EMBI+) y su Impacto Macroeconómico en Ecuador\n\n"
             "El **EMBI+ (Emerging Markets Bond Index)**, calculado por J.P. Morgan y publicado por el BCE en el Cuadro 18, mide el diferencial (*spread*) de tasa de interés que pagan los bonos soberanos del Ecuador frente a los bonos del Tesoro de EE. UU. (100 puntos = 1% adicional de tasa):\n\n"
@@ -1344,7 +1593,7 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
                         multi_inds.append(k)
         if len(multi_inds) >= 2:
             anios_comp = [anio] if anio else [2020, 2021, 2022, 2023, 2024]
-            LLAMADAS.append({"herramienta": "comparar", "argumentos": {"indicadores": multi_inds[:3], "anios": anios_comp}})
+            _correr("comparar", indicadores=multi_inds[:3], anios=anios_comp)
             resp = f"### Comparativa Oficial: {' vs. '.join(multi_inds[:3])} (BCE Data)\n\n"
             for ind_k in multi_inds[:3]:
                 s_k = _serie(ctx, ind_k, "nivel")
@@ -1370,7 +1619,7 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
                     break
 
     if indicador:
-        LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": indicador}})
+        _correr("consultar_serie", indicador=indicador)
         spec = CATALOGO.get(indicador, {})
         unidad = spec.get("unidad", "")
         cuadro = f"Cuadro {spec.get('grupo', '')}"
@@ -1407,8 +1656,8 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
                 nom_s = mejor.get("nombre") or mejor.get("ruta") or query_portal
                 uni = mejor.get("unidad", "")
                 cuadro_s = f"Cuadro {mejor.get('id_grupo', '')} ({mejor.get('cuadro', '')})".strip()
-                LLAMADAS.append({"herramienta": "buscar_indicador", "argumentos": {"consulta": query_portal}})
-                LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": clave_bce}})
+                _correr("buscar_indicador", consulta=query_portal)
+                _correr("consultar_serie", indicador=clave_bce)
                 s_portal = _serie(ctx, clave_bce, "nivel")
                 if not s_portal.empty:
                     resp_s = _formatear_respuesta_serie(s_portal, nom_s, uni, cuadro_s, p, anio, trimestre, mes)
@@ -1436,8 +1685,8 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
                 cuadro_s = f"{cod_g} {nom_g}".strip()
                 if tok and gid:
                     clave_bce = f"bce:{gid}:{frec}:{uni}:{tok}"
-                    LLAMADAS.append({"herramienta": "buscar_indicador", "argumentos": {"consulta": query_portal}})
-                    LLAMADAS.append({"herramienta": "consultar_serie", "argumentos": {"indicador": clave_bce}})
+                    _correr("buscar_indicador", consulta=query_portal)
+                    _correr("consultar_serie", indicador=clave_bce)
                     s_portal = _serie(ctx, clave_bce, "nivel")
                     if not s_portal.empty:
                         resp_s = _formatear_respuesta_serie(s_portal, nom_s, uni, cuadro_s, p, anio, trimestre, mes)
@@ -1452,11 +1701,12 @@ def _fallback_determinista(pregunta: str, ctx: dict, historial: Optional[list] =
             pass
 
     # 6. Panorama Macroeconómico Ejecutivo en vivo (para saludos o preguntas generales sobre la economía del Ecuador)
-    LLAMADAS.append({"herramienta": "listar_indicadores", "argumentos": {}})
+    _correr("listar_indicadores")
     resumen_lineas = []
     indicadores_panorama = [
         "Inflación Anual (IPC)",
-        "Producto Interno Bruto (PIB) Trimestral",
+        "Crecimiento Anual del PIB Real (Cuadro 90)",
+        "Producto Interno Bruto (PIB) Nominal Anual (Precios Corrientes)",
         "Reservas Internacionales (RI)",
         "Liquidez Total (M2)",
         "Tasa Activa Referencial",
@@ -1645,16 +1895,22 @@ class HerramientasBCE:
         # 1. Búsqueda en el catálogo curado local (priorizando coincidencias exactas de siglas y nombres)
         exactos_cat = []
         parciales_cat = []
+        pide_pib_q = any(w in q for w in ("pib", "producto interno bruto", "crecimiento"))
+        pide_trim_q = any(w in q for w in ("trimestral", "trimestre"))
+        pide_vab_q = any(w in q for w in ("vab", "valor agregado"))
         for k, v in CATALOGO.items():
             k_norm = normalize_text(k)
             aliases_norm = [normalize_text(a) for a in v.get("aliases", [])]
             txt = f"{k_norm} {' '.join(aliases_norm)}"
+            grupo_v = v.get("grupo")
+            if pide_pib_q and not pide_vab_q and grupo_v == 91:
+                continue
             item_cat = {
                 "id": k,
                 "nombre": k,
                 "ruta": v.get("ruta", ""),
                 "unidad": v.get("unidad", ""),
-                "cuadro": f"Cuadro {v.get('grupo')}",
+                "cuadro": f"Cuadro {grupo_v}",
                 "clave": k,
                 "frecuencia": v.get("frecuencia", ""),
                 "origen": "Catálogo Destacado"
@@ -1662,7 +1918,9 @@ class HerramientasBCE:
             if q and (q == k_norm or q in aliases_norm):
                 exactos_cat.append(item_cat)
                 vistos.add(k)
-            elif q and (q in txt or any(w in txt for w in q.split() if len(w) > 3)):
+            elif q and (q in txt or any(w in txt for w in q.split() if len(w) >= 3)):
+                if pide_pib_q and not pide_trim_q and grupo_v == 95:
+                    continue
                 parciales_cat.append(item_cat)
                 vistos.add(k)
 
