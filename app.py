@@ -51,26 +51,6 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Inyección de directivas anti-traducción y protección del árbol DOM de React (previene errores removeChild)
-st.markdown(
-    """
-    <meta name="google" content="notranslate" />
-    <meta http-equiv="Content-Language" content="es" />
-    <div translate="no" class="notranslate" style="display:none"></div>
-    <script>
-        try {
-            document.documentElement.setAttribute('translate', 'no');
-            document.documentElement.classList.add('notranslate');
-            if (window.parent && window.parent.document) {
-                window.parent.document.documentElement.setAttribute('translate', 'no');
-                window.parent.document.documentElement.classList.add('notranslate');
-            }
-        } catch (e) {}
-    </script>
-    """,
-    unsafe_allow_html=True
-)
-
 # =====================================================================
 # INICIALIZACIÓN CON CACHÉ DE RECURSOS
 # =====================================================================
