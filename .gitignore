@@ -1,0 +1,17 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# Streamlit secrets and credentials (CRÍTICO: nunca subir a repositorios públicos)
+.streamlit/secrets.toml
+.env
+.env.*
+
+# Temporary, cache and backup files
+*.bak
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
