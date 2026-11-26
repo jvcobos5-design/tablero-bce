@@ -51,6 +51,26 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+# Inyección de directivas anti-traducción y protección del árbol DOM de React (previene errores removeChild)
+st.markdown(
+    """
+    <meta name="google" content="notranslate" />
+    <meta http-equiv="Content-Language" content="es" />
+    <div translate="no" class="notranslate" style="display:none"></div>
+    <script>
+        try {
+            document.documentElement.setAttribute('translate', 'no');
+            document.documentElement.classList.add('notranslate');
+            if (window.parent && window.parent.document) {
+                window.parent.document.documentElement.setAttribute('translate', 'no');
+                window.parent.document.documentElement.classList.add('notranslate');
+            }
+        } catch (e) {}
+    </script>
+    """,
+    unsafe_allow_html=True
+)
+
 # =====================================================================
 # INICIALIZACIÓN CON CACHÉ DE RECURSOS
 # =====================================================================
@@ -271,14 +291,14 @@ with tab_panorama:
     try:
         s_inf = herramientas.obtener_serie("ipc_inflacion_anual", desde=fecha_desde)
         fig_inf = crear_grafico_lineas(s_inf["datos"], "Inflación Anual (%)", "%", color="#E63946")
-        p_col1.plotly_chart(fig_inf, use_container_width=True)
+        p_col1.plotly_chart(fig_inf, use_container_width=True, key="chart_pan_inf")
     except Exception:
         pass
 
     try:
         s_rin = herramientas.obtener_serie("reservas_internacionales", desde=fecha_desde)
         fig_rin = crear_grafico_lineas(s_rin["datos"], "Reservas Internacionales (Millones USD)", "M USD", color="#2EC4B6")
-        p_col2.plotly_chart(fig_rin, use_container_width=True)
+        p_col2.plotly_chart(fig_rin, use_container_width=True, key="chart_pan_rin")
     except Exception:
         pass
 
@@ -304,7 +324,7 @@ with tab_inflacion:
             "Variación Mensual": s_men,
             "Variación Acumulada": s_acu
         }, "Comparativa de Métricas de Inflación IPC", modo_escala="original")
-        st.plotly_chart(fig_ipc_comp, use_container_width=True)
+        st.plotly_chart(fig_ipc_comp, use_container_width=True, key="chart_ipc_comp")
     except Exception as e:
         st.error(f"Error cargando módulo inflación: {e}")
 
@@ -436,7 +456,7 @@ with tab_evolucion:
             titulo=f"Evolución Comparativa ({modo_calc})",
             modo_escala=escala_key
         )
-        st.plotly_chart(fig_comparativa, use_container_width=True)
+        st.plotly_chart(fig_comparativa, use_container_width=True, key="chart_evol_comp")
 
         # 4. Fichas técnicas resumen
         st.markdown("#### Ficha Técnica de las Series Seleccionadas")
@@ -529,7 +549,7 @@ with tab_agente:
         ]
 
     # Renderizar historial de mensajes
-    for m in st.session_state.messages:
+    for idx_m, m in enumerate(st.session_state.messages):
         with st.chat_message(m["role"]):
             st.markdown(m["content"])
 
@@ -540,11 +560,11 @@ with tab_agente:
             series_render = m.get("series_consultadas", [])
             if series_render:
                 with st.expander("📈 Ver gráfico interactivo de la serie consultada", expanded=False):
-                    for sid in series_render[:2]:
+                    for idx_s, sid in enumerate(series_render[:2]):
                         try:
                             s_data = herramientas.obtener_serie(sid, desde=fecha_desde)
                             fig_s = crear_grafico_lineas(s_data["datos"], titulo=f"{s_data['nombre']}", unidad=s_data["unidad"])
-                            st.plotly_chart(fig_s, use_container_width=True)
+                            st.plotly_chart(fig_s, use_container_width=True, key=f"hist_chart_{idx_m}_{idx_s}")
                         except Exception:
                             pass
 
@@ -571,22 +591,24 @@ with tab_agente:
                     if m.get("content")
                 ]
                 res_ag = agente.responder(prompt, historial=historial_conversacion)
-                st.markdown(res_ag["respuesta"])
 
-                if res_ag.get("trazabilidad"):
-                    with st.expander("🛠️ Ver herramientas ejecutadas"):
-                        st.json(res_ag["trazabilidad"])
+            # Renderizado fuera del spinner para evitar condiciones de carrera en el DOM de React (removeChild)
+            st.markdown(res_ag["respuesta"])
 
-                series_render = res_ag.get("series_consultadas", [])
-                if series_render:
-                    with st.expander("📈 Ver gráfico interactivo de la serie consultada", expanded=True):
-                        for sid in series_render[:2]:
-                            try:
-                                s_data = herramientas.obtener_serie(sid, desde=fecha_desde)
-                                fig_s = crear_grafico_lineas(s_data["datos"], titulo=f"{s_data['nombre']}", unidad=s_data["unidad"])
-                                st.plotly_chart(fig_s, use_container_width=True)
-                            except Exception:
-                                pass
+            if res_ag.get("trazabilidad"):
+                with st.expander("🛠️ Ver herramientas ejecutadas"):
+                    st.json(res_ag["trazabilidad"])
+
+            series_render = res_ag.get("series_consultadas", [])
+            if series_render:
+                with st.expander("📈 Ver gráfico interactivo de la serie consultada", expanded=True):
+                    for idx_live, sid in enumerate(series_render[:2]):
+                        try:
+                            s_data = herramientas.obtener_serie(sid, desde=fecha_desde)
+                            fig_s = crear_grafico_lineas(s_data["datos"], titulo=f"{s_data['nombre']}", unidad=s_data["unidad"])
+                            st.plotly_chart(fig_s, use_container_width=True, key=f"live_chart_{idx_live}")
+                        except Exception:
+                            pass
 
         st.session_state.messages.append({
             "role": "assistant",
@@ -641,15 +663,15 @@ with tab_explorar:
             clave_gen = f"bce:{gid}:{frec}:{uni_sel}:{token_sel}"
 
             col_acc1, col_acc2 = st.columns([1, 1])
-            graficar_btn = col_acc1.button("🚀 Consultar y Graficar en Vivo", use_container_width=True)
+            graficar_btn = col_acc1.button("🚀 Consultar y Graficar en Vivo", use_container_width=True, key="btn_graficar_vivo")
 
             ya_en_evolucion = clave_gen in st.session_state.series_seleccionadas_evolucion
             if ya_en_evolucion:
-                col_acc2.button("✅ Ya está en Evolución", disabled=True, use_container_width=True)
+                col_acc2.button("✅ Ya está en Evolución", disabled=True, use_container_width=True, key="btn_ya_en_evol")
             else:
-                if col_acc2.button("➕ Enviar a pestaña Evolución", use_container_width=True):
+                if col_acc2.button("➕ Enviar a pestaña Evolución", use_container_width=True, key="btn_enviar_a_evol"):
                     st.session_state.series_seleccionadas_evolucion.append(clave_gen)
-                    st.success("¡Serie agregada exitosamente a la pestaña de Evolución!")
+                    st.toast("¡Serie agregada exitosamente a la pestaña de Evolución!", icon="✅")
                     st.rerun()
 
             st.caption(f"**Identificador oficial para el Asistente:** `{clave_gen}`")
@@ -666,7 +688,7 @@ with tab_explorar:
                         unidad=uni_sel,
                         color="#FFB703"
                     )
-                    st.plotly_chart(fig_live, use_container_width=True)
+                    st.plotly_chart(fig_live, use_container_width=True, key=f"chart_exp_live_{token_sel}")
                     st.dataframe(df_live, use_container_width=True)
                 else:
                     st.warning("No hay valores numéricos disponibles en el rango para esta serie.")
