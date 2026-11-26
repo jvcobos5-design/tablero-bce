@@ -172,15 +172,31 @@ class BCEDataClient:
         """Buscador del servidor BCE (lento: 4-7 s, máx. 200 resultados, frase exacta).
         Se usa solo como respaldo del índice local (ver construir_indice_series)."""
         params = {"q": query, "limit": limit}
+        items_raw = []
         try:
             res = self._get("search-series", params=params, use_cache=True, timeout=15, retries=1)
             if isinstance(res, dict) and "items" in res:
-                return res["items"]
-            if isinstance(res, list):
-                return res
+                items_raw = res["items"]
+            elif isinstance(res, list):
+                items_raw = res
         except Exception:
             pass
-        return []
+        salida = []
+        for it in items_raw:
+            if not isinstance(it, dict):
+                continue
+            tok = it.get("token")
+            gid = it.get("id_grupo")
+            frec = it.get("frecuencia", "")
+            uni = it.get("unidad", "")
+            if tok and gid:
+                clave_unica = f"bce:{gid}:{frec}:{uni}:{tok}"
+                it = dict(it)
+                it["id"] = clave_unica
+                it["clave"] = clave_unica
+                it["indicador"] = clave_unica
+            salida.append(it)
+        return salida
 
     # ------------------------------------------------------------------
     # Extracción de valores de una fila del grid
@@ -416,7 +432,11 @@ CATALOGO = {
     },
     "Exportaciones Totales (FOB)": {
         "grupo": 71, "frecuencia": "Mensual", "unidad": "Millones de USD", "ruta": r"exportaciones FOB\total exportaciones",
-        "aliases": ["exportaciones", "fob", "exportaciones_totales", "exportaciones totales"]
+        "aliases": [
+            "exportaciones", "fob", "exportaciones_totales", "exportaciones totales",
+            "exportaciones fob", "exportaciones totales fob", "exportaciones mensuales",
+            "total exportaciones"
+        ]
     },
     "Exportaciones Petroleras (FOB)": {
         "grupo": 71, "frecuencia": "Mensual", "unidad": "Millones de USD", "ruta": r"exportaciones FOB\total exportaciones petroleras",
@@ -448,16 +468,22 @@ CATALOGO = {
         "grupo": 99, "frecuencia": "Mensual", "unidad": "USD por barril", "ruta": "crudo Napo",
         "aliases": ["crudo napo", "petroleo napo", "crudo_napo"]
     },
-    "Índice de Precios de Exportación: Petróleo Crudo (IPX)": {
-        "grupo": 132, "frecuencia": "Mensual", "unidad": "Indice",
-        "ruta": "Índice de precios de exportaciones /petróleo crudo (ponderación 27,7)",
-        "aliases": ["ipx petroleo", "ipx crudo", "indice precios exportacion petroleo", "ipx_petroleo_crudo", "indice de precios del petroleo", "indice precios petroleo"]
-    },
     "Índice de Precios de Exportación: Total (IPX)": {
         "grupo": 132, "frecuencia": "Mensual", "unidad": "Indice",
         "ruta": "Índice de precios de exportaciones /total exportaciones (ponderación 100,0)",
         "token": "NDE3OTY6MjljYzA4YzhkOThkMGVlNw",
-        "aliases": ["ipx total", "ipx general", "indice de precios de exportaciones total", "indice de precios de exportacion total", "indice general de exportaciones"]
+        "aliases": [
+            "ipx", "ipx total", "ipx general", "ipx mensual",
+            "indice de precios de exportaciones", "indice de precios de exportacion",
+            "indice de precios de exportaciones total", "indice de precios de exportacion total",
+            "indice general de exportaciones", "indice general de precios de exportaciones",
+            "indice general de precios de exportacion"
+        ]
+    },
+    "Índice de Precios de Exportación: Petróleo Crudo (IPX)": {
+        "grupo": 132, "frecuencia": "Mensual", "unidad": "Indice",
+        "ruta": "Índice de precios de exportaciones /petróleo crudo (ponderación 27,7)",
+        "aliases": ["ipx petroleo", "ipx crudo", "indice precios exportacion petroleo", "ipx_petroleo_crudo", "indice de precios del petroleo", "indice precios petroleo"]
     },
     "Índice de Precios de Importación: Total (IPM)": {
         "grupo": 133, "frecuencia": "Mensual", "unidad": "Indice",
@@ -611,9 +637,12 @@ def _resolver_spec(nombre: str) -> Tuple[str, Dict[str, Any]]:
         if n_norm == normalize_text(k) or n_norm in [normalize_text(a) for a in v.get("aliases", [])]:
             return k, v
 
-    # 4. Coincidencia exacta de nombre o ruta en el índice completo de los 81 cuadros de BCE Data
+    # 4. Coincidencia exacta de token, id, nombre o ruta en el índice completo de los 81 cuadros de BCE Data
     try:
         idx = indice_series()
+        for e in idx:
+            if e.get("clave") == nombre or e.get("clave", "").endswith(f":{nombre}"):
+                return _resolver_spec(e["clave"])
         for e in idx:
             if grupo_exigido and e.get("id_grupo") != grupo_exigido:
                 continue
@@ -754,6 +783,8 @@ def indice_series(forzar: bool = False, ttl: int = 86400) -> List[Dict[str, Any]
                 data_disk = json.load(f)
             if isinstance(data_disk, list) and len(data_disk) > 500:
                 for e in data_disk:
+                    if "id" not in e and "clave" in e:
+                        e["id"] = e["clave"]
                     if "_texto" not in e:
                         e["_texto"] = normalize_text(f"{e.get('nombre','')} {e.get('ruta','')} {e.get('cuadro','')} {e.get('unidad','')} {e.get('frecuencia','')}")
                 _INDICE_CACHE.update({"ts": time.time(), "data": data_disk})

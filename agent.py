@@ -165,15 +165,14 @@ def _extraer_series_de_cuadro(
                 continue
             clave = f"bce:{id_grupo}:{frecuencia}:{unidad}:{tok}"
             salida.append({
-                "indicador": clave,
                 "id": clave,
                 "clave": clave,
+                "indicador": clave,
                 "nombre": label,
                 "ruta": ruta,
                 "unidad": unidad,
                 "frecuencia": frecuencia,
                 "cuadro": nombre_cuadro,
-                "id_grupo": id_grupo,
                 "desde": datos_fila[0]["periodo_col"],
                 "hasta": datos_fila[-1]["periodo_col"],
                 "ultimo_periodo": datos_fila[-1]["periodo_col"],
@@ -339,17 +338,19 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
         except Exception:
             return salida
 
-    if nombre_tool == "buscar_indicador":
-        consulta_raw = a.get("consulta", "")
+    if nombre_tool in ("buscar_indicador", "buscar_series"):
+        consulta_raw = a.get("consulta") or a.get("query") or ""
         q = normalize_text(consulta_raw)
         resultados = []
         vistos = set()
 
-        # 1. Familias completas y cuadros especializados (IPX, IPM, ITER, ITI) con coincidencia exacta
+        # 1. Familias completas y cuadros especializados (IPX, IPM, ITER, ITI, PIB) con coincidencia exacta
         for item in _buscar_series_familia_bce(consulta_raw, limit=30):
-            ind_key = item["indicador"]
+            ind_key = item["id"]
             if ind_key not in vistos:
                 resultados.append({
+                    "id": ind_key,
+                    "clave": ind_key,
                     "indicador": ind_key,
                     "nombre": item["nombre"],
                     "ruta": item["ruta"],
@@ -377,6 +378,8 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
             if q and (q in txt or any(w in txt for w in q.split() if len(w) >= 3)):
                 if n not in vistos:
                     resultados.append({
+                        "id": n,
+                        "clave": n,
                         "indicador": n,
                         "nombre": n,
                         "ruta": meta.get("ruta", ""),
@@ -392,6 +395,8 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
                 clave = e["clave"]
                 if clave not in vistos:
                     resultados.append({
+                        "id": clave,
+                        "clave": clave,
                         "indicador": clave,
                         "nombre": e["nombre"],
                         "ruta": e["ruta"],
@@ -421,6 +426,8 @@ def ejecutar(nombre_tool: str, a: dict, ctx: dict):
                     clave = f"bce:{gid}:{frec}:{uni}:{tok}"
                     if clave not in vistos:
                         resultados.append({
+                            "id": clave,
+                            "clave": clave,
                             "indicador": clave,
                             "nombre": it.get("nombre_serie") or it.get("ruta") or clave,
                             "ruta": it.get("ruta") or "",
@@ -785,9 +792,19 @@ def listar_indicadores() -> dict:
     return _correr("listar_indicadores")
 
 
+def buscar_series(consulta: str) -> dict:
+    """Busca series en BCEData por nombre o sigla (ej. 'exportaciones totales', 'IPX', 'ITER', 'PIB').
+    Devuelve lista con campo 'id' (usar ese 'id' exacto en operar_serie_unica / operar_dos_series), 'nombre', 'frecuencia', 'unidad' y 'cuadro'."""
+    res = _correr("buscar_series", consulta=consulta)
+    if isinstance(res, dict) and "resultado" in res and isinstance(res["resultado"], list):
+        lista = res["resultado"]
+        return {"status": "ok", "operacion": "buscar_series", "total_encontradas": len(lista), "series": lista}
+    return res
+
+
 def buscar_indicador(consulta: str) -> dict:
-    """Busca indicadores o siglas económicas en el catálogo oficial (ej. IPX, IPC, ITI, crudo, banano, tasas, reservas)."""
-    return _correr("buscar_indicador", consulta=consulta)
+    """Alias de buscar_series."""
+    return buscar_series(consulta=consulta)
 
 
 def consultar_serie(
@@ -953,17 +970,21 @@ def sistema(nombres: list) -> str:
         "deportes, trivia, economía interna de otros países sin relación bilateral con Ecuador u otros temas ajenos a la economía ecuatoriana, "
         "rechaza la solicitud de inmediato respondiendo ÚNICAMENTE con esta frase exacta:\n"
         f"   \"{MENSAJE_FUERA_DE_DOMINIO}\"\n\n"
-        "2. CERO ALUCINACIONES, DELEGACIÓN OBLIGATORIA A LAS 4 HERRAMIENTAS Y MANEJO ESTRICTO DE DATOS VACÍOS:\n"
-        "   - TODO cálculo numérico, consulta de valores, diferencias, variaciones, acumulados, rankings, correlaciones, deflactores, "
-        "HHI y comparaciones por subperíodos debe delegarse EXCLUSIVAMENTE a las 4 herramientas agrupadas: "
-        "`operar_serie_unica`, `operar_dos_series`, `operar_multiserie` y `comparar_tramos_temporales`.\n"
-        "   - Cita EXACTAMENTE los valores devueltos en `resultado` y `valores_usados`, junto con los metadatos de `series_consultadas` "
-        "(`nombre`, `cuadro`, `unidad`, `frecuencia`). Está ESTRICTAMENTE PROHIBIDO calcular tasas, variaciones, promedios o sumas manualmente.\n"
-        "   - Si la herramienta devuelve `status != \"ok\"` (`\"sin_datos\"`, `\"periodo_faltante\"` o `\"error_metodologico\"`), "
-        "debes reportar inmediatamente la causa indicada en `mensaje_error` (por ejemplo: "
-        "\"No existen datos disponibles en BCEData para [nombre de la serie] en [período].\") sin inventar, interpolar ni deducir cifras.\n"
-        "   - Verificación ante correcciones del usuario: si el usuario cuestiona o corrige una cifra en el chat, NUNCA aceptes ni repitas el número "
-        "a ciegas; vuelve a invocar la herramienta correspondiente para verificar contra BCEData antes de confirmar el dato.\n\n"
+        "2. CERO ALUCINACIONES, VERIFICACIÓN PREVIA OBLIGATORIA DE IDs Y AUTOCORRECCIÓN:\n"
+        "   - PROHIBICIÓN DE ADIVINAR IDs NUMÉRICOS: está ESTRICTAMENTE PROHIBIDO adivinar o usar de memoria códigos numéricos de series "
+        "(como `'11709'`, `'132'`, `'71'`, etc.). Ningún código numérico suelto es un ID válido en BCEData.\n"
+        "   - VERIFICACIÓN PREVIA DE IDs Y FRECUENCIA: antes de invocar `operar_serie_unica`, `operar_dos_series` o `operar_multiserie`, "
+        "debes obtener los identificadores exactos (`id`) desde `buscar_series` (o usando `operar_serie_unica(..., operacion='buscar_series')` o el nombre exacto del catálogo curado) "
+        "y confirmar que la `frecuencia` de ambas series sea compatible (por ejemplo, ambas `Mensual` para deflactar exportaciones mensuales FOB con el IPX mensual: "
+        "`id_serie_a='Exportaciones Totales (FOB)'` e `id_serie_b='Índice de Precios de Exportación: Total (IPX)'`).\n"
+        "   - AUTOCORRECCIÓN OBLIGATORIA ANTE 'SERIE NO ENCONTRADA': si una herramienta devuelve `status=\"sin_datos\"` con mensaje de "
+        "`\"Serie '...' no encontrada\"`, NO debes rendirte ni afirmar que la operación no es posible. Debes llamar inmediatamente a `buscar_series` "
+        "con términos más amplios o alternativos (ej. `\"exportaciones totales\"` e `\"indice de precios de exportaciones\"` / `\"IPX\"`), "
+        "extraer los valores reales del campo `id` del retorno y reintentar la operación (ej. `operar_dos_series(..., operacion=\"deflactar_serie\")`).\n"
+        "   - DELEGACIÓN DE CÁLCULOS: todo cálculo numérico debe ejecutarse con `operar_serie_unica`, `operar_dos_series`, `operar_multiserie` o `comparar_tramos_temporales`. "
+        "Cita textualmente los valores de `resultado` y `valores_usados`. Si `status != \"ok\"` por falta real de un período (`\"periodo_faltante\"`) o bloqueo metodológico (`\"error_metodologico\"`), "
+        "reporta `mensaje_error` sin inventar ni interpolar cifras.\n"
+        "   - Verificación ante correcciones del usuario: si el usuario cuestiona o corrige una cifra en el chat, vuelve a consultar la herramienta correspondiente para verificar contra BCEData antes de confirmar el dato.\n\n"
         "3. REGLAS METODOLÓGICAS DE CUENTAS NACIONALES (PIB VS. VAB Y FRECUENCIA ANUAL):\n"
         "   - Crecimiento y valor anual del PIB: cuando el usuario pregunte por el crecimiento o valor anual del PIB (sin pedir explícitamente trimestres), "
         "prioriza SIEMPRE las series de **Cuentas Nacionales Anuales** del **Cuadro 90 (4.3.1 Producto Interno Bruto: Enfoque del Gasto)** "
@@ -1321,6 +1342,39 @@ def _responder_familia_indicadores(p: str, ctx: dict, anio: Optional[int], mes: 
     garantizando cobertura completa de las series y precisión en coincidencia exacta.
     """
     client_bce = BCEDataClient()
+
+    # 0. Si el usuario pide deflactar una serie (ej. exportaciones con IPX o importaciones con IPM)
+    if "deflact" in p:
+        if "importac" in p or "ipm" in p:
+            id_a = "Importaciones Totales (CIF/FOB)"
+            id_b = "Índice de Precios de Importación: Total (IPM)"
+        else:
+            id_a = "Exportaciones Totales (FOB)"
+            id_b = "Índice de Precios de Exportación: Total (IPX)"
+        buscar_series(consulta=id_a)
+        buscar_series(consulta=id_b)
+        d_str = f"{anio}-01" if anio and not mes else (f"{anio}-{mes:02d}" if anio and mes else "")
+        h_str = f"{anio}-12" if anio and not mes else (f"{anio}-{mes:02d}" if anio and mes else "")
+        res_def = operar_dos_series(id_serie_a=id_a, id_serie_b=id_b, operacion="deflactar_serie", desde=d_str, hasta=h_str)
+        if res_def.get("status") == "ok":
+            r = res_def["resultado"]
+            sc = res_def["series_consultadas"]
+            lineas_v = "\n".join([
+                f"  - **{per}**: Nominal = **${vals['nominal']:,.2f}** | Índice = **{vals['indice']:,.4f}** | **Real Deflactado = ${vals['real_deflactado']:,.2f}**"
+                for per, vals in res_def.get("valores_usados", {}).items()
+            ])
+            return (
+                f"### Deflactación de {sc[0]['nombre']} con {sc[1]['nombre']} — BCEData\n\n"
+                f"Se verificaron los identificadores oficiales con frecuencia compatible (**{sc[0]['frecuencia']}**):\n"
+                f"- **Serie Nominal (A):** `{sc[0]['clave']}` — **{sc[0]['nombre']}** ({sc[0]['cuadro']}, unidad: `{sc[0]['unidad']}`).\n"
+                f"- **Índice Deflactor (B):** `{sc[1]['clave']}` — **{sc[1]['nombre']}** ({sc[1]['cuadro']}, unidad: `{sc[1]['unidad']}`).\n"
+                f"- **Fórmula aplicada:** `{r['formula_aplicada']}` sobre **{r['periodos_comunes_alineados']} meses comunes** ({r['desde']} a {r['hasta']}).\n\n"
+                f"**Resultados principales:**\n"
+                f"- **Último período ({r['ultimo_periodo']}):** Valor Nominal = **${r['valor_nominal_actual']:,.2f} {sc[0]['unidad']}** | "
+                f"Índice = **{r['valor_indice_actual']:,.4f}** | **Valor Real Deflactado = ${r['valor_real_actual']:,.2f} {sc[0]['unidad']}**.\n"
+                f"- **Promedio del tramo:** Nominal = **${r['promedio_nominal_rango']:,.2f}** | **Real Deflactado = ${r['promedio_real_rango']:,.2f}**.\n\n"
+                f"**Detalle de períodos utilizados (`valores_usados`):**\n{lineas_v}"
+            )
 
     # 1. Familia IPX: Índices de Precios de Exportaciones (Cuadro 132 y Cuadro 134)
     es_ipx = (
@@ -1962,6 +2016,7 @@ def preguntar(
             system_instruction=sistema(nombres),
             temperature=0,
             tools=[
+                buscar_series,
                 operar_serie_unica,
                 operar_dos_series,
                 operar_multiserie,
@@ -1990,6 +2045,35 @@ def preguntar(
                     try:
                         resp = client.models.generate_content(model=modelo, contents=contenidos, config=cfg)
                         texto = resp.text or "No pude generar una respuesta."
+                        # Autocorrección automática si el modelo invocó una serie inexistente (status='sin_datos') y se detuvo sin reintentar con IDs válidos
+                        hubo_no_encontrada = any(
+                            isinstance(c.get("retorno"), dict)
+                            and c["retorno"].get("status") == "sin_datos"
+                            and "no encontrada" in str(c["retorno"].get("mensaje_error", "")).lower()
+                            for c in LLAMADAS
+                        )
+                        hubo_operacion_ok = any(
+                            isinstance(c.get("retorno"), dict)
+                            and c["retorno"].get("status") == "ok"
+                            and c.get("herramienta") in ("operar_serie_unica", "operar_dos_series", "operar_multiserie", "comparar_tramos_temporales")
+                            and c["retorno"].get("operacion") != "buscar_series"
+                            for c in LLAMADAS
+                        )
+                        if hubo_no_encontrada and not hubo_operacion_ok:
+                            contenidos_retry = list(contenidos) + [
+                                types.Content(role="model", parts=[types.Part(text=texto)]),
+                                types.Content(
+                                    role="user",
+                                    parts=[types.Part(text=(
+                                        "AUTOCORRECCIÓN OBLIGATORIA: Usaste un identificador de serie no encontrado. "
+                                        "NO te rindas: invoca ahora mismo buscar_series con términos amplios (por ejemplo 'exportaciones totales' e 'IPX' o el indicador solicitado), "
+                                        "toma el campo 'id' exacto devuelto por buscar_series y reintenta la operación analítica para entregar el resultado numérico."
+                                    ))]
+                                )
+                            ]
+                            resp_retry = client.models.generate_content(model=modelo, contents=contenidos_retry, config=cfg)
+                            if resp_retry and resp_retry.text:
+                                texto = resp_retry.text
                         proveedor = "Google Vertex AI" if usar_vertex else "Google Gemini AI Studio"
                         LLAMADAS.insert(0, {"herramienta": "motor_ia", "argumentos": {"modelo": modelo, "proveedor": proveedor}})
                         return texto, list(LLAMADAS)

@@ -110,7 +110,16 @@ def _cargar_serie_limpia(id_serie: Any) -> Tuple[pd.Series, Dict[str, Any], Opti
 
     nombre_str = str(id_serie or "").strip()
     if not nombre_str:
-        return pd.Series(dtype=float), _meta_compacta({"indicador": ""}), "No se especificó un identificador de serie."
+        return pd.Series(dtype=float), _meta_compacta({"indicador": ""}), "No se especificó un identificador de serie. Invoca buscar_series primero."
+
+    if re.match(r"^\d+$", nombre_str):
+        return (
+            pd.Series(dtype=float),
+            _meta_compacta({"indicador": nombre_str}),
+            f"Serie '{nombre_str}' no encontrada en BCEData: los códigos numéricos sueltos no son identificadores válidos. "
+            "OBLIGATORIO: invoca buscar_series(consulta='...') con palabras clave (ej. 'exportaciones totales', 'IPX', 'inflacion', 'PIB') "
+            "para obtener el campo 'id' exacto y reintenta la operación."
+        )
 
     try:
         df, info = cargar(nombre_str)
@@ -121,9 +130,18 @@ def _cargar_serie_limpia(id_serie: Any) -> Tuple[pd.Series, Dict[str, Any], Opti
             if hallazgos:
                 df, info = cargar(hallazgos[0]["clave"])
             else:
-                return pd.Series(dtype=float), _meta_compacta({"indicador": nombre_str}), f"Serie '{nombre_str}' no encontrada en BCEData: {e_first}"
+                return (
+                    pd.Series(dtype=float),
+                    _meta_compacta({"indicador": nombre_str}),
+                    f"Serie '{nombre_str}' no encontrada en BCEData ({e_first}). "
+                    "OBLIGATORIO: invoca buscar_series(consulta='...') con términos más amplios o alternativos, toma el campo 'id' válido y reintenta."
+                )
         except Exception as e_sec:
-            return pd.Series(dtype=float), _meta_compacta({"indicador": nombre_str}), f"Error cargando '{nombre_str}': {e_sec}"
+            return (
+                pd.Series(dtype=float),
+                _meta_compacta({"indicador": nombre_str}),
+                f"Serie '{nombre_str}' no encontrada en BCEData ({e_sec}). Invoca buscar_series con términos alternativos y reintenta."
+            )
 
     meta = _meta_compacta(info)
     if df is None or df.empty or "valor" not in df.columns:
@@ -988,6 +1006,17 @@ def _alinear_dos_series(
     if err_b:
         return None, metas, "sin_datos", err_b
 
+    frec_a = normalize_text(meta_a.get("frecuencia", ""))
+    frec_b = normalize_text(meta_b.get("frecuencia", ""))
+    if frec_a and frec_b and frec_a != frec_b:
+        return (
+            None,
+            metas,
+            "error_metodologico",
+            f"Incompatibilidad de frecuencias: '{meta_a['nombre']}' es {meta_a['frecuencia']} y '{meta_b['nombre']}' es {meta_b['frecuencia']}. "
+            "Ambas series deben tener la misma frecuencia (ej. ambas Mensual). Invoca buscar_series para elegir series de igual periodicidad."
+        )
+
     d_eff = desde or p_inicio
     h_eff = hasta or p_fin
     if d_eff or h_eff:
@@ -998,17 +1027,27 @@ def _alinear_dos_series(
         if err_rb:
             return None, metas, "periodo_faltante", err_rb
 
-    # Si ambas son anuales o mensuales, alinear por índice exacto; si difieren en día del mes, alinear por YYYY-MM
-    df = pd.concat([s_a.rename("a"), s_b.rename("b")], axis=1).dropna()
-    if df.empty:
-        df_a = s_a.to_frame("a")
-        df_a["ym"] = df_a.index.strftime("%Y-%m")
-        df_b = s_b.to_frame("b")
-        df_b["ym"] = df_b.index.strftime("%Y-%m")
-        merged = pd.merge(df_a.reset_index(), df_b.reset_index(), on="ym", suffixes=("_a", "_b"))
-        if not merged.empty:
-            merged = merged.set_index("fecha_a")
-            df = merged[["a", "b"]].dropna()
+    # Alineación canónica por frecuencia para cruzar períodos comunes entre cuadros distintos
+    if "mensual" in frec_a or "mensual" in frec_b:
+        sa_norm = s_a.groupby(s_a.index.to_period("M")).last()
+        sa_norm.index = sa_norm.index.to_timestamp(how="start")
+        sb_norm = s_b.groupby(s_b.index.to_period("M")).last()
+        sb_norm.index = sb_norm.index.to_timestamp(how="start")
+        df = pd.concat([sa_norm.rename("a"), sb_norm.rename("b")], axis=1).dropna().sort_index()
+    elif "trimestral" in frec_a or "trimestral" in frec_b:
+        sa_norm = s_a.groupby(s_a.index.to_period("Q")).last()
+        sa_norm.index = sa_norm.index.to_timestamp(how="end").normalize()
+        sb_norm = s_b.groupby(s_b.index.to_period("Q")).last()
+        sb_norm.index = sb_norm.index.to_timestamp(how="end").normalize()
+        df = pd.concat([sa_norm.rename("a"), sb_norm.rename("b")], axis=1).dropna().sort_index()
+    elif "anual" in frec_a or "anual" in frec_b:
+        sa_norm = s_a.groupby(s_a.index.year).last()
+        sa_norm.index = pd.to_datetime([f"{int(y)}-12-31" for y in sa_norm.index])
+        sb_norm = s_b.groupby(s_b.index.year).last()
+        sb_norm.index = pd.to_datetime([f"{int(y)}-12-31" for y in sb_norm.index])
+        df = pd.concat([sa_norm.rename("a"), sb_norm.rename("b")], axis=1).dropna().sort_index()
+    else:
+        df = pd.concat([s_a.rename("a"), s_b.rename("b")], axis=1).dropna().sort_index()
 
     if df.empty:
         return None, metas, "periodo_faltante", f"No existen períodos comunes entre '{meta_a['nombre']}' y '{meta_b['nombre']}' en el rango solicitado."
@@ -1234,43 +1273,78 @@ def deflactar_serie(
     id_serie_indice: Any,
     periodo_base: Optional[str] = None,
     desde: Optional[str] = None,
-    hasta: Optional[str] = None
+    hasta: Optional[str] = None,
+    p_inicio: Optional[str] = None,
+    p_fin: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """20. Deflacta una serie nominal (A) usando un índice de precios (B): Real(t) = (A(t) / B(t)) * B(base)."""
+    """20. Deflacta una serie nominal (A) usando un índice de precios (B) aplicando Real(t) = (Nominal(t) / Indice(t)) * 100."""
     op = "deflactar_serie"
-    df, metas, st_err, msg_err = _alinear_dos_series(id_serie_nominal, id_serie_indice, desde, hasta)
+    df, metas, st_err, msg_err = _alinear_dos_series(id_serie_nominal, id_serie_indice, desde, hasta, p_inicio, p_fin)
     if st_err:
         return _respuesta(st_err, op, metas, {}, None, msg_err)
 
     if (df["b"] <= 0).any():
         return _respuesta("error_metodologico", op, metas, {}, None, "El índice deflactor debe contener valores estrictamente positivos.")
 
-    if periodo_base:
+    # Fórmula estándar solicitada: (Nominal / Indice) * 100
+    serie_real = (df["a"] / df["b"]) * 100.0
+    k_ini, k_ult = _fmt_ts(df.index[0]), _fmt_ts(df.index[-1])
+
+    valores = {
+        _fmt_ts(i): {
+            "nominal": _r2(df["a"].loc[i]),
+            "indice": _r4(df["b"].loc[i]),
+            "real_deflactado": _r2(serie_real.loc[i]),
+        }
+        for i in df.tail(12).index
+    }
+    if k_ini not in valores:
+        valores = {
+            k_ini: {
+                "nominal": _r2(df["a"].iloc[0]),
+                "indice": _r4(df["b"].iloc[0]),
+                "real_deflactado": _r2(serie_real.iloc[0]),
+            },
+            **valores,
+        }
+
+    var_nom_pct = ((df["a"].iloc[-1] - df["a"].iloc[0]) / abs(df["a"].iloc[0])) * 100.0 if df["a"].iloc[0] != 0 and len(df) > 1 else None
+    var_real_pct = ((serie_real.iloc[-1] - serie_real.iloc[0]) / abs(serie_real.iloc[0])) * 100.0 if serie_real.iloc[0] != 0 and len(df) > 1 else None
+
+    res: Dict[str, Any] = {
+        "formula_aplicada": "(Nominal / Indice) * 100",
+        "periodos_comunes_alineados": len(df),
+        "desde": k_ini,
+        "hasta": k_ult,
+        "primer_periodo": {
+            "periodo": k_ini,
+            "valor_nominal": _r2(df["a"].iloc[0]),
+            "valor_indice": _r4(df["b"].iloc[0]),
+            "valor_real_deflactado": _r2(serie_real.iloc[0]),
+        },
+        "ultimo_periodo": k_ult,
+        "valor_nominal_actual": _r2(df["a"].iloc[-1]),
+        "valor_indice_actual": _r4(df["b"].iloc[-1]),
+        "valor_real_actual": _r2(serie_real.iloc[-1]),
+        "promedio_nominal_rango": _r2(df["a"].mean()),
+        "promedio_real_rango": _r2(serie_real.mean()),
+        "suma_nominal_rango": _r2(df["a"].sum()),
+        "suma_real_rango": _r2(serie_real.sum()),
+        "variacion_nominal_acumulada_rango_pct": _r2(var_nom_pct),
+        "variacion_real_acumulada_rango_pct": _r2(var_real_pct),
+        "ultimos_valores_reales": {_fmt_ts(i): _r2(v) for i, v in serie_real.tail(12).items()},
+    }
+
+    if periodo_base and str(periodo_base).strip() not in ("", "100"):
         s_b_full, _, _ = _cargar_serie_limpia(id_serie_indice)
         ts_base, idx_base_val, err_b = _ubicar_periodo(s_b_full, periodo_base, metas[1])
         if err_b:
             return _respuesta("periodo_faltante", op, metas, {}, None, err_b)
-        k_base = _fmt_ts(ts_base)
-    else:
-        idx_base_val = float(df["b"].iloc[-1])
-        k_base = _fmt_ts(df.index[-1])
+        serie_reexp = (df["a"] / df["b"]) * idx_base_val
+        res["periodo_base_especifico"] = _fmt_ts(ts_base)
+        res["valor_indice_en_periodo_base"] = _r4(idx_base_val)
+        res["valor_real_reexpresado_periodo_base_actual"] = _r2(serie_reexp.iloc[-1])
 
-    serie_real = (df["a"] / df["b"]) * idx_base_val
-    k_ini, k_ult = _fmt_ts(df.index[0]), _fmt_ts(df.index[-1])
-    valores = {
-        k_ini: {"nominal": _r2(df["a"].iloc[0]), "indice": _r4(df["b"].iloc[0]), "real": _r2(serie_real.iloc[0])},
-        k_ult: {"nominal": _r2(df["a"].iloc[-1]), "indice": _r4(df["b"].iloc[-1]), "real": _r2(serie_real.iloc[-1])},
-    }
-    var_real_pct = ((serie_real.iloc[-1] - serie_real.iloc[0]) / abs(serie_real.iloc[0])) * 100.0 if serie_real.iloc[0] != 0 else None
-    res = {
-        "periodo_base_deflactor": k_base,
-        "valor_indice_base": _r4(idx_base_val),
-        "ultimo_periodo": k_ult,
-        "valor_nominal_actual": _r2(df["a"].iloc[-1]),
-        "valor_real_actual": _r2(serie_real.iloc[-1]),
-        "variacion_real_acumulada_rango_pct": _r2(var_real_pct),
-        "ultimos_valores_reales": {_fmt_ts(i): _r2(v) for i, v in serie_real.tail(8).items()},
-    }
     return _respuesta("ok", op, metas, valores, res)
 
 
@@ -2058,7 +2132,7 @@ def despachar_dos_series(
     if op == "contribucion_al_crecimiento":
         return contribucion_al_crecimiento(id_serie_a, id_serie_b, p_inicio=p_inicio or desde, p_fin=p_fin or hasta)
     if op == "deflactar_serie":
-        return deflactar_serie(id_serie_a, id_serie_b, periodo_base=periodo_base or p_inicio, desde=desde, hasta=hasta)
+        return deflactar_serie(id_serie_a, id_serie_b, periodo_base=periodo_base, desde=desde, hasta=hasta, p_inicio=p_inicio, p_fin=p_fin)
     if op == "deflactor_implicito":
         return deflactor_implicito(id_serie_a, id_serie_b, desde=desde or p_inicio, hasta=hasta or p_fin)
     if op == "correlacion_entre_series":
