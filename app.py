@@ -473,10 +473,11 @@ fecha_desde = obtener_fecha_desde_horizonte(horizonte_activo)
 # =====================================================================
 # PESTAÑAS PRINCIPALES
 # =====================================================================
-tab_panorama, tab_externo, tab_liquidez, tab_agente, tab_explorar = st.tabs([
+tab_panorama, tab_externo, tab_liquidez, tab_evolucion, tab_agente, tab_explorar = st.tabs([
     "📊 Panorama",
     "🚢 Sector Externo",
     "🏦 Liquidez & Tasas",
+    "🔍 Evolución",
     "💬 Agente IA",
     "🔎 Explorar BCE Data"
 ])
@@ -777,6 +778,190 @@ with tab_liquidez:
         st.plotly_chart(fig_dep_cred, use_container_width=True, key="chart_lt_dep_cred")
     except Exception as e:
         st.error(f"Error cargando módulo de Liquidez & Tasas: {e}")
+
+# ─── PESTAÑA: EVOLUCIÓN (MULTI-SERIE, BÚSQUEDA AVANZADA Y EXCEL) ─────
+with tab_evolucion:
+    st.subheader("Explorador y Comparador de Series Macroeconómicas")
+    st.caption("Selecciona múltiples series para visualizarlas juntas, comparar su evolución y exportarlas a Excel (.xlsx).")
+
+    if "series_seleccionadas_evolucion" not in st.session_state:
+        st.session_state.series_seleccionadas_evolucion = ["reservas_internacionales", "liquidez_total_m2"]
+
+    catalogo_items = herramientas.listar_series_catalogo()
+    mapa_catalogo = {s["id"]: f"{s['nombre']} ({s.get('unidad', '')})" for s in catalogo_items}
+
+    # 1. Búsqueda semántica avanzada (siglas y conceptos)
+    with st.expander("🔍 Buscador Inteligente de Series (Siglas: IPX, IPC, ITI, WTI, ITER, PIB, etc.)", expanded=False):
+        c_busq1, c_busq2 = st.columns([3, 1])
+        texto_busqueda = c_busq1.text_input(
+            "Buscar por sigla, nombre o palabra clave:",
+            value="",
+            placeholder="Ej: IPX, IPC, ITI, ITER, PIB, petróleo crudo, banano, tasas, crédito...",
+            help="Reconoce siglas económicas (IPX: precios de exportación, IPC: inflación, ITI: términos de intercambio, WTI: petróleo) y combinaciones de palabras."
+        )
+        limite_res = c_busq2.selectbox("Máx. resultados:", [10, 20, 30], index=0)
+
+        if texto_busqueda.strip():
+            resultados_busq = herramientas.buscar_series(texto_busqueda, limit=limite_res, incluir_portal=True)
+            if resultados_busq:
+                st.markdown(f"**Coincidencias encontradas ({len(resultados_busq)}):**")
+                for r in resultados_busq:
+                    cid = r.get("clave", r.get("id"))
+                    nombre_disp = f"**{r.get('nombre')}** [{r.get('cuadro', '')}] — *{r.get('unidad', '')}*"
+                    col_r1, col_r2 = st.columns([4, 1])
+                    col_r1.markdown(nombre_disp)
+                    if cid not in st.session_state.series_seleccionadas_evolucion:
+                        if col_r2.button("➕ Agregar", key=f"add_{cid}"):
+                            st.session_state.series_seleccionadas_evolucion.append(cid)
+                            st.rerun()
+                    else:
+                        col_r2.markdown("✅ *Agregada*")
+            else:
+                st.warning(f"No se encontraron series para '{texto_busqueda}'. Prueba con términos como: petroleo, inflacion, reservas, banano, credito.")
+
+    # 2. Selector múltiple de series activas
+    todas_opciones = dict(mapa_catalogo)
+    for sid in st.session_state.series_seleccionadas_evolucion:
+        if sid not in todas_opciones:
+            try:
+                res_temp = herramientas._resolver_serie(sid)
+                todas_opciones[sid] = f"{res_temp.get('nombre', sid)} ({res_temp.get('unidad_display', '')})"
+            except Exception:
+                todas_opciones[sid] = sid
+
+    col_sel1, col_sel2 = st.columns([3, 1])
+    seleccion_activa = col_sel1.multiselect(
+        "Series seleccionadas para comparar:",
+        options=list(todas_opciones.keys()),
+        default=[s for s in st.session_state.series_seleccionadas_evolucion if s in todas_opciones],
+        format_func=lambda x: todas_opciones.get(x, x)
+    )
+    st.session_state.series_seleccionadas_evolucion = seleccion_activa
+
+    modo_calc = col_sel2.radio(
+        "Transformación matemática:",
+        ["Nivel original", "Variación vs período anterior", "Variación interanual", "Diferencia interanual (p.p.)"]
+    )
+    m_transf = {
+        "Nivel original": "ninguna",
+        "Variación vs período anterior": "variacion_periodo",
+        "Variación interanual": "variacion_interanual",
+        "Diferencia interanual (p.p.)": "diferencia_interanual"
+    }
+
+    if not seleccion_activa:
+        st.info("💡 Selecciona una o más series en el recuadro superior o utiliza el buscador para agregarlas.")
+    else:
+        series_cargadas = {}
+        metadata_export = []
+
+        for sid in seleccion_activa:
+            try:
+                s_data = herramientas.obtener_serie(sid, desde=fecha_desde, transformacion=m_transf[modo_calc])
+                series_cargadas[sid] = s_data
+                s_res = herramientas.resumen(sid, desde=fecha_desde)
+                metadata_export.append({
+                    "ID_Serie": sid,
+                    "Nombre": s_data.get("nombre", sid),
+                    "Unidad": s_data.get("unidad", ""),
+                    "Cuadro_Oficial": s_data.get("cuadro", ""),
+                    "Frecuencia": s_data.get("frecuencia", ""),
+                    "Ruta_BCE": s_data.get("ruta", ""),
+                    "Ultimo_Dato": s_res.get("ultimo_valor"),
+                    "Periodo_Corte": s_res.get("ultimo_periodo"),
+                    "Promedio": s_res.get("promedio"),
+                    "Minimo": s_res.get("minimo"),
+                    "Maximo": s_res.get("maximo")
+                })
+            except Exception as e:
+                st.error(f"Error procesando serie '{sid}': {e}")
+
+        unidades_en_pantalla = list({s.get("unidad", "") for s in series_cargadas.values()})
+        c_opt1, c_opt2 = st.columns([2, 1])
+
+        if len(series_cargadas) > 1:
+            if len(unidades_en_pantalla) > 1:
+                modo_escala = c_opt2.selectbox(
+                    "Manejo de escalas y unidades:",
+                    ["Doble escala (Eje secundario)", "Índice Base 100 (Evolución relativa)", "Escala unificada"],
+                    index=0
+                )
+                escala_key = "secundario" if "Doble" in modo_escala else ("base100" if "Base 100" in modo_escala else "original")
+            else:
+                modo_escala = c_opt2.selectbox(
+                    "Manejo de escalas:",
+                    ["Escala original", "Índice Base 100 (Evolución relativa)"],
+                    index=0
+                )
+                escala_key = "base100" if "Base 100" in modo_escala else "original"
+        else:
+            escala_key = "original"
+
+        # 3. Gráfico conjunto
+        fig_comparativa = crear_grafico_comparativo_multi(
+            series_cargadas,
+            titulo=f"Evolución Comparativa ({modo_calc} — {horizonte_activo})",
+            modo_escala=escala_key
+        )
+        st.plotly_chart(fig_comparativa, use_container_width=True, key="chart_evol_comp")
+
+        # 4. Fichas técnicas resumen
+        st.markdown("#### Ficha Técnica de las Series Seleccionadas")
+        cols_metricas = st.columns(min(len(series_cargadas), 4))
+        for idx, (sid, s_obj) in enumerate(series_cargadas.items()):
+            col_target = cols_metricas[idx % len(cols_metricas)]
+            meta_it = next((m for m in metadata_export if m["ID_Serie"] == sid), {})
+            corte_ev = formatear_fecha_corte(str(meta_it.get("Periodo_Corte", "N/D")))
+            col_target.metric(
+                label=f"{s_obj.get('nombre', sid)[:26]}  ·  Corte: {corte_ev}",
+                value=f"{meta_it.get('Ultimo_Dato', 0):,.2f} {s_obj.get('unidad', '')}",
+                delta=f"Prom ({horizonte_activo}): {meta_it.get('Promedio', 0):,.2f}",
+                border=True
+            )
+
+        # 5. Tabla consolidada y botones de descarga
+        st.markdown("---")
+        st.markdown("#### Datos Consolidados y Exportación Oficial")
+
+        periodos_unicos = sorted(list({
+            d["periodo_col"]
+            for s in series_cargadas.values()
+            for d in s.get("datos", [])
+            if d.get("valor") is not None
+        }))
+
+        filas_tabla = []
+        for p in periodos_unicos:
+            fila = {"Período": p}
+            for sid, s in series_cargadas.items():
+                col_n = f"{s.get('nombre', sid)} ({s.get('unidad', '')})"
+                val = next((d.get("valor") for d in s.get("datos", []) if d.get("periodo_col") == p), None)
+                fila[col_n] = val
+            filas_tabla.append(fila)
+
+        df_consolidado = pd.DataFrame(filas_tabla)
+
+        with st.expander("📊 Ver tabla de datos alineada", expanded=True):
+            st.dataframe(df_consolidado, use_container_width=True)
+
+        c_down1, c_down2 = st.columns([1, 1])
+        data_bytes, filename, mime_type, label = exportar_datos_series(series_cargadas, metadata_export)
+        c_down1.download_button(
+            label=label,
+            data=data_bytes,
+            file_name=filename,
+            mime=mime_type,
+            use_container_width=True
+        )
+
+        csv_bytes = df_consolidado.to_csv(index=False).encode('utf-8')
+        c_down2.download_button(
+            label="📥 Descargar datos (.csv)",
+            data=csv_bytes,
+            file_name=f"series_macro_bce_{len(series_cargadas)}.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
 
 # ─── PESTAÑA 4: AGENTE IA (CHATBOT SIN PEDIDO DE CLAVES) ──────────────
 with tab_agente:
