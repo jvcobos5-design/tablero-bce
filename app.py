@@ -23,10 +23,12 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 # Importación directa desde la capa de datos y el agente
+from concurrent.futures import ThreadPoolExecutor
 from datos import (
     BCEDataClient,
     CATALOGO,
     NOMBRES,
+    _CLIENTE_GLOBAL,
     cargar,
     exportar_datos_series,
     normalize_text,
@@ -56,12 +58,63 @@ st.set_page_config(
 # =====================================================================
 @st.cache_resource
 def init_app():
-    c = BCEDataClient()
+    c = _CLIENTE_GLOBAL
     h = HerramientasBCE(client=c)
     a = AgenteBCE(herramientas=h)
     return c, h, a
 
 client, herramientas, agente = init_app()
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def precargar_tableros_paralelo() -> bool:
+    """Pre-calienta en paralelo los cuadros clave del tablero para evitar esperas secuenciales tras inactividad."""
+    tareas = [
+        (90, "Anual", "Contribución a la variación porcentual"),
+        (36, "Mensual", "Millones de USD"),
+        (35, "Mensual", "Millones de USD"),
+        (49, "Mensual", "Porcentaje"),
+        (71, "Mensual", "Millones de USD"),
+        (71, "Mensual", "Indice"),
+        (8, "Mensual", "Puntos Básicos"),
+        (134, "Mensual", "Indice"),
+        (132, "Mensual", "Indice"),
+        (133, "Mensual", "Indice"),
+        (42, "Mensual", "Millones de USD"),
+    ]
+
+    def _fetch_one(t):
+        gid, frec, uni = t
+        try:
+            client.get_grid(gid, frecuencia=frec, unidad=uni)
+        except Exception:
+            pass
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        list(ex.map(_fetch_one, tareas))
+        try:
+            client.get_cuadros()
+        except Exception:
+            pass
+    return True
+
+
+precargar_tableros_paralelo()
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def obtener_cuadros_cached():
+    return client.get_cuadros()
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def obtener_bundle_cached(gid: int):
+    return client.get_bundle(gid)
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def obtener_grid_cached(gid: int, frec: str, uni: str):
+    return client.get_grid(gid, frecuencia=frec, unidad=uni)
 
 if "series_seleccionadas_evolucion" not in st.session_state:
     st.session_state.series_seleccionadas_evolucion = ["reservas_internacionales", "liquidez_total_m2"]
@@ -1068,12 +1121,12 @@ with tab_explorar:
     st.subheader("🔎 Explorador Completo de BCE Data (81 Cuadros Oficiales)")
     st.caption("Navega por cualquiera de los 81 cuadros oficiales del Banco Central del Ecuador y grafica en vivo series directas.")
     try:
-        cuadros = client.get_cuadros()
+        cuadros = obtener_cuadros_cached()
         opts_cuadros = {f"{c['desc_clasificador']} (ID: {c['id_grupo']})": c['id_grupo'] for c in cuadros}
         sel_c_txt = st.selectbox("Seleccione un Cuadro Oficial:", list(opts_cuadros.keys()))
         gid = opts_cuadros[sel_c_txt]
 
-        bundle = client.get_bundle(gid)
+        bundle = obtener_bundle_cached(gid)
         frecuencias = bundle.get("frecuencias", [])
         unidades_dict = bundle.get("unidades", {})
 
@@ -1085,7 +1138,7 @@ with tab_explorar:
         uni_sel = cf2.selectbox("Unidad:", unis if unis else ["Default"])
 
         # Consultar el grid oficial para obtener las filas que realmente tienen datos
-        grid = client.get_grid(gid, frecuencia=frec, unidad=uni_sel)
+        grid = obtener_grid_cached(gid, frec, uni_sel)
         cols_grid = grid.get("columns") or grid.get("cols") or []
         rows_grid = grid.get("rows") or []
 

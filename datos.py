@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -19,6 +20,8 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
+import requests
+from requests.adapters import HTTPAdapter
 
 BASE_URL = "https://contenido.bce.fin.ec/wp-json/bcedata/v1"
 
@@ -96,12 +99,21 @@ def parse_periodo_to_timestamp(p_str: str) -> Optional[pd.Timestamp]:
 # 1. CLIENTE DE API OFICIAL BCE DATA
 # =====================================================================
 class BCEDataClient:
-    def __init__(self, base_url: str = BASE_URL, cache_ttl_seconds: int = 3600):
+    def __init__(self, base_url: str = BASE_URL, cache_ttl_seconds: int = 21600):
         self.base_url = base_url.rstrip('/')
         self.cache_ttl = cache_ttl_seconds
         self._cache: Dict[str, Tuple[float, Any]] = {}
+        self._lock = threading.Lock()
+        self._session = requests.Session()
+        self._session.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MacroEcuador/1.0",
+            "Accept": "application/json"
+        })
+        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=10)
+        self._session.mount("https://", adapter)
+        self._session.mount("http://", adapter)
 
-    def _get(self, endpoint: str, params: Optional[Dict[str, Any]] = None, use_cache: bool = True, timeout: int = 15, retries: int = 2) -> Any:
+    def _get(self, endpoint: str, params: Optional[Dict[str, Any]] = None, use_cache: bool = True, timeout: int = 8, retries: int = 2) -> Any:
         query_str = ""
         if params:
             clean_params = {k: v for k, v in params.items() if v is not None}
@@ -110,36 +122,42 @@ class BCEDataClient:
 
         full_url = f"{self.base_url}/{endpoint.lstrip('/')}{query_str}"
 
-        if use_cache and full_url in self._cache:
-            ts, data = self._cache[full_url]
-            if time.time() - ts < self.cache_ttl:
-                return data
+        stale_data = None
+        if use_cache:
+            with self._lock:
+                if full_url in self._cache:
+                    ts, data = self._cache[full_url]
+                    if time.time() - ts < self.cache_ttl:
+                        return data
+                    stale_data = data
 
-        req = urllib.request.Request(
-            full_url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MacroEcuador/1.0",
-                "Accept": "application/json"
-            }
-        )
-
-        backoff = 0.5
+        backoff = 0.25
         last_err = None
         for attempt in range(retries):
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    data = json.loads(resp.read().decode('utf-8'))
-                    if use_cache:
+                resp = self._session.get(full_url, timeout=timeout)
+                resp.raise_for_status()
+                data = resp.json()
+                if use_cache:
+                    with self._lock:
                         self._cache[full_url] = (time.time(), data)
-                    return data
+                return data
             except Exception as e:
                 last_err = e
-                time.sleep(backoff * (2 ** attempt))
+                if attempt < retries - 1:
+                    time.sleep(backoff * (2 ** attempt))
+
+        # Respaldo ante lentitud o caída temporal del BCE: devolver último dato válido en caché
+        if stale_data is not None:
+            with self._lock:
+                self._cache[full_url] = (time.time() - self.cache_ttl + 300, stale_data)
+            return stale_data
 
         raise RuntimeError(f"Error consultando BCE Data ({full_url}) tras {retries} reintentos: {last_err}")
 
     def clear_cache(self):
-        self._cache.clear()
+        with self._lock:
+            self._cache.clear()
 
     def get_tree(self) -> List[Dict[str, Any]]:
         return self._get("tree")
